@@ -67,7 +67,9 @@ def prepare_startup(cfg, *, base_dir=None):
     except ActorMappingError as error:
         raise StartupError(str(error)) from error
     try:
-        runtime.database_path = prepare_database(runtime.database_cache_path, proxy=cfg.network.proxy_server)
+        runtime.database_path = prepare_database(
+            runtime.database_cache_path, proxy=cfg.network.proxy_server, update_interval=cfg.r18dev.update_interval
+        )
     except RuntimeError as error:
         raise StartupError(str(error)) from error
     return runtime

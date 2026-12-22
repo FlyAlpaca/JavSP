@@ -85,6 +85,7 @@ class MovieInfoField(StrEnum):
 
 
 class R18Dev(BaseConfig):
+    update_interval: Literal["weekly", "monthly", "quarterly", "yearly"] = "monthly"
     required_keys: list[MovieInfoField] = Field(default_factory=lambda: [MovieInfoField.cover, MovieInfoField.title])
     normalize_actress_name: bool = True
     respect_source_id: bool = True

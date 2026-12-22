@@ -59,6 +59,7 @@ def test_removed_options_are_ignored_with_safe_migration_notice(tmp_path, monkey
     assert not hasattr(cfg.r18dev, 'enabled')
     assert not hasattr(cfg.network, 'proxy_free')
     assert not hasattr(cfg.concurrency, 'crawlers')
+    assert cfg.r18dev.update_interval == "monthly"
     assert cfg.r18dev.required_keys == ['cover', 'title']
     assert cfg.r18dev.normalize_actress_name and cfg.r18dev.respect_source_id
     for key in ('crawler', 'r18dev.enabled', 'network.proxy_free', 'concurrency.crawlers'):
@@ -85,8 +86,20 @@ def test_local_rule_precedence_and_independent_loads(tmp_path, monkeypatch):
     assert first is not second
 
 
+def test_database_update_interval_precedence(tmp_path, monkeypatch):
+    from javsp.config import load_config
+
+    path = tmp_path / "config.yml"
+    path.write_text("r18dev:\n  update_interval: weekly\n", encoding="utf-8")
+    args = ["-c", str(path)]
+    assert load_config(args).r18dev.update_interval == "weekly"
+    monkeypatch.setenv("JAVSP_R18DEV__UPDATE_INTERVAL", "quarterly")
+    assert load_config(args).r18dev.update_interval == "quarterly"
+    assert load_config([*args, "--or18dev.update_interval", "yearly"]).r18dev.update_interval == "yearly"
+
+
 @pytest.mark.parametrize('key,value', [('required_keys', '[not_a_field]'), ('normalize_actress_name', 'invalid'),
-                                       ('respect_source_id', 'invalid')])
+                                       ('respect_source_id', 'invalid'), ('update_interval', 'daily')])
 def test_invalid_local_rules_are_rejected(tmp_path, key, value):
     from javsp.config import load_config
 

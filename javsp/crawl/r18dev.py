@@ -9,10 +9,11 @@ import sqlite3
 import xml.etree.ElementTree as ET
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
+import pendulum
 import requests
 
 from javsp.datatype import MovieInfo
@@ -297,11 +298,20 @@ def _ensure_entity_indexes(path):
         logger.warning("R18.dev 本地数据库查询索引更新失败，继续使用原数据库: %s", error)
 
 
-def prepare_database(path: Path, *, session=None, proxy=None) -> Path:
-    """本地库导入未满七天时跳过远端检查；失败时使用有效旧库，无有效库则终止。"""
+def _next_update(imported_at: datetime, interval: str) -> datetime:
+    start = pendulum.instance(imported_at)
+    if interval == "weekly":
+        return start.add(weeks=1)
+    return start.add(months={"monthly": 1, "quarterly": 3, "yearly": 12}[interval])
+
+
+def prepare_database(path: Path, *, session=None, proxy=None, update_interval: str = "monthly") -> Path:
+    """本地库未到更新周期时跳过远端检查；失败时使用有效旧库，无有效库则终止。"""
     path = Path(path)
     usable = _valid(path)
-    if path.exists() and not usable:
+    if not path.exists():
+        logger.info("未找到 R18.dev 本地数据库，将首次下载: %s", path)
+    elif not usable:
         logger.warning("R18.dev 本地数据库无效，将重新下载: %s", path)
     if usable:
         try:
@@ -310,10 +320,12 @@ def prepare_database(path: Path, *, session=None, proxy=None) -> Path:
             logger.warning("R18.dev 本地数据库版本信息读取失败，将检查远端: %s", error)
             old_date, old_etag, old_size, imported_at = None, None, None, None
         _ensure_entity_indexes(path)
-        age = datetime.now(UTC) - imported_at if imported_at is not None else None
-        if old_etag and old_size and age is not None and timedelta(0) <= age < timedelta(days=7):
-            logger.debug("R18.dev 本地数据库七天内已更新，跳过远端检查: %s", path)
-            return path
+        now = datetime.now(UTC)
+        if old_etag and old_size and imported_at is not None and imported_at <= now:
+            due = _next_update(imported_at, update_interval)
+            if now < due:
+                logger.info("R18.dev 本地数据库未到更新周期，跳过远端检查，下次检查时间: %s", due.isoformat())
+                return path
     client = session or requests.Session()
     options = {"proxies": {"http": str(proxy), "https": str(proxy)}} if proxy is not None else {}
     temporary = path.with_name(path.name + ".tmp")

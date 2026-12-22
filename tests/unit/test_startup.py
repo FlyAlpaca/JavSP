@@ -12,14 +12,14 @@ from javsp.runtime import RuntimeContext
 
 def test_startup_prepares_sources_before_model(tmp_path, monkeypatch):
     calls = []
-    cfg = load_config()
+    cfg = load_config(["--or18dev.update_interval", "quarterly"])
     cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"input_directory": tmp_path})})
     monkeypatch.setattr(startup, "check_for_updates", lambda: calls.append("version"))
     monkeypatch.setattr(startup, "prepare_actor_mapping", lambda *a, **kw: calls.append("aliases"))
-    monkeypatch.setattr(startup, "prepare_database", lambda path, **kw: calls.append("database") or path)
+    monkeypatch.setattr(startup, "prepare_database", lambda path, **kw: calls.append(kw["update_interval"]) or path)
 
     assert startup.prepare_startup(cfg, base_dir=tmp_path).root == tmp_path
-    assert calls == ["version", "aliases", "database"]
+    assert calls == ["version", "aliases", "quarterly"]
 
 
 def test_missing_scan_directory_stops_before_network(tmp_path, monkeypatch):

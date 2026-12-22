@@ -230,8 +230,19 @@ def expire_database(path):
     with sqlite3.connect(path) as db:
         db.execute(
             "UPDATE dump_meta SET imported_at = ?",
-            ((datetime.now(UTC) - timedelta(days=8)).isoformat(),),
+            ((datetime.now(UTC) - timedelta(days=32)).isoformat(),),
         )
+
+
+@pytest.mark.parametrize("interval,start,due", [
+    ("weekly", "2026-12-28", "2027-01-04"),
+    ("monthly", "2024-01-31", "2024-02-29"),
+    ("quarterly", "2026-11-30", "2027-02-28"),
+    ("yearly", "2024-02-29", "2025-02-28"),
+])
+def test_calendar_update_interval(interval, start, due):
+    imported_at = datetime.fromisoformat(start + "T13:15:00+00:00")
+    assert r18dev._next_update(imported_at, interval) == datetime.fromisoformat(due + "T13:15:00+00:00")
 
 
 def test_recent_database_skips_remote_check(tmp_path):
@@ -248,7 +259,7 @@ def test_recent_database_skips_remote_check(tmp_path):
     assert lookup(path, Movie("ABC-123")).title == "新版"
 
 
-def test_existing_database_uses_file_time_for_first_seven_day_check(tmp_path):
+def test_existing_database_uses_file_time_for_first_monthly_check(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump("旧版")))
     with sqlite3.connect(path) as db:
@@ -259,6 +270,8 @@ def test_existing_database_uses_file_time_for_first_seven_day_check(tmp_path):
     old_time = (datetime.now(UTC) - timedelta(days=8)).timestamp()
     os.utime(path, (old_time, old_time))
     assert prepare_database(path, session=newer) == path
+    assert newer.calls == 0
+    assert prepare_database(path, session=newer, update_interval="weekly") == path
     assert newer.calls > 0
     assert lookup(path, Movie("ABC-123")).title == "新版"
 

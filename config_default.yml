@@ -76,6 +76,8 @@ network:
 
 ################################
 r18dev:
+  # 距上次成功导入多久后检查更新：weekly 每周、monthly 每月、quarterly 每季度、yearly 每年
+  update_interval: monthly
   # 本地数据库始终启用，固定保存在启动目录的 config/r18dev.sqlite
   # 记录至少包含哪些字段才可以整理
   required_keys: [cover, title]

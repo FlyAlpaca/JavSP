@@ -217,7 +217,8 @@ wheel 保留运行时资源，保留 `image/` 和默认配置的资源查找路�
 启动失败在清理完成后附加有界的日志末尾；模型未就绪时仍不得扫描媒体。
 独立组件通过参数接收配置；需要演员信息归一化时，向 `MetadataMerger` 显式传入映射或运行上下文。
 `CrawlerExecutor` 仅调用 R18.dev 本地查询，不创建站点会话或抓取线程。
-`prepare_database(path, *, session=None, proxy=None) -> Path` 返回经过校验的数据库路径；
+`prepare_database(path, *, session=None, proxy=None, update_interval="monthly") -> Path` 返回经过校验的数据库路径。
+启动时传入 `r18dev.update_interval`，按[数据库更新周期](metadata.md#数据库更新周期)决定是否检查远端。
 更新失败可返回有效旧库，无有效库则抛出异常，启动层将其作为前置条件失败处理。
 `r18dev.required_keys/normalize_actress_name/respect_source_id` 控制元数据规则，本地库始终启用。
 旧 `crawler` 段、`r18dev.enabled`、`network.proxy_free` 和 `concurrency.crawlers` 在合并配置后被移除并提醒；
