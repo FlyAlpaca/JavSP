@@ -32,11 +32,11 @@ jobs:
       - name: Extract version from tag
         id: version
         run: |
-          # 新的 vX.X.X 标签支持任意主版本，兼容历史四段版本；手动触发仅生成 dev 镜像
+          # 新的 vX.X.X 标签支持任意主版本，兼容历史四段版本；手动选择分支时仅生成 dev 镜像
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             VERSION="$GITHUB_REF_NAME"
             VERSION="${VERSION#v}"
-            if [[ ! "$VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?$ ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?$ ]]; then
               echo "Invalid stable version tag: $GITHUB_REF_NAME" >&2
               exit 1
             fi
@@ -72,9 +72,9 @@ jobs:
             ${{ env.DH_REGISTRY }}/${{ env.DH_IMAGE }}
           flavor: latest=false
           tags: |
-            type=match,pattern=^v([0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?)$,group=1,enable=${{ github.event_name == 'push' }}
-            type=raw,value=latest,enable=${{ github.event_name == 'push' }}
-            type=raw,value=dev,enable=${{ github.event_name == 'workflow_dispatch' }}
+            type=match,pattern=^v([0-9]+[.][0-9]+[.][0-9]+([.][0-9]+)?)$,group=1,enable=${{ github.ref_type == 'tag' }}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
+            type=raw,value=dev,enable=${{ github.ref_type == 'branch' }}
           labels: |
             org.opencontainers.image.title=JavSP
             org.opencontainers.image.description=AV metadata scraper
@@ -115,7 +115,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag'
     needs: build-and-push
     runs-on: ubuntu-latest
     permissions:
@@ -124,4 +124,10 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq -- "$GITHUB_REF_NAME" <<< "$tags"; then
+            echo "Release already exists: $GITHUB_REF_NAME"
+            exit 0
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

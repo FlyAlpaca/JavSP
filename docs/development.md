@@ -195,8 +195,10 @@ wheel 保留运行时资源，保留 `image/` 和默认配置的资源查找路�
 更新 tag 后使用 `uv sync --locked --extra dev --reinstall-package javsp` 刷新本地安装元数据；
 `uv run --locked --extra dev python tools/version.py`、运行时版本和 wheel METADATA 应一致。
 
-无 Git 元数据的 Docker 构建由 `SETUPTOOLS_SCM_PRETEND_VERSION` 传入版本。Docker 工作流验证三段或四段稳定版本标签，标签推送生成版本号和 `latest`，
-手动触发只生成 `dev`。推送标签会触发发布；本地创建标签不会发布镜像。
+无 Git 元数据的 Docker 构建由 `SETUPTOOLS_SCM_PRETEND_VERSION` 传入版本。Docker 工作流验证三段或四段稳定版本标签，标签须以 `v` 开头。
+推送标签或手动运行时选择标签，都会发布版本号和 `latest` 镜像，并在构建成功后创建 GitHub Release。
+已有同名标签的 Release 时保留原内容。补发旧版也会更新 `latest`，操作前请核对版本。
+手动选择分支只发布 `dev`。本地创建标签不会发布镜像。
 
 ## 配置与构建数据边界
 
