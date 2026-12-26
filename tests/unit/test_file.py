@@ -3,9 +3,17 @@ import os
 import pytest
 
 from javsp.config import load_config
-from javsp.scan.file import Scanner
+from javsp.scan.file import Scanner, get_fmt_size
 
 DEFAULT_SIZE = 512 * 2**20  # 512 MiB
+
+
+def test_file_size_and_rate_keep_display_precision(tmp_path):
+    path = tmp_path / "image"
+    path.write_bytes(b"x" * 100)
+    assert get_fmt_size(path) == "100.00 B"
+    assert get_fmt_size(512.5) == "512.50 B"
+    assert get_fmt_size(1024**2 - 5) == "1.00 MiB"
 
 
 def touch_file_size(path: str, size_bytes: int):

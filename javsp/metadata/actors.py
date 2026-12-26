@@ -16,6 +16,7 @@ from lxml import etree
 from opencc import OpenCC
 
 from javsp.download import DownloadError, DownloadSpec, ObjectChanged, clear_parts, download_file
+from javsp.lib import format_bytes
 
 logger = logging.getLogger(__name__)
 MAPPING_URL = "https://raw.githubusercontent.com/li-peifeng/Jav-Actors-Mapping/main/actor-mapping.xml"
@@ -333,7 +334,7 @@ def _read_mapping_response(response):
         if len(content) > MAX_MAPPING_SIZE:
             raise ActorMappingError("演员映射文件过大")
         if now - last_report >= 30:
-            logger.info("演员映射已下载 %.1f MiB", len(content) / (1024 * 1024))
+            logger.info("演员映射已下载 %s", format_bytes(len(content)))
             last_report = now
     return bytes(content)
 

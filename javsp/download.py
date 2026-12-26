@@ -15,6 +15,8 @@ from pathlib import Path
 import requests
 from tqdm import tqdm
 
+from javsp.lib import format_bytes
+
 CHUNK_SIZE = 1024 * 1024
 PART_SIZE = 4 * 1024 * 1024
 MAX_CONNECTIONS = 4
@@ -116,7 +118,8 @@ class DownloadProgress:
             self._log()
 
     def _log(self):
-        self.logger.info("%s: %d%% (%d/%d 字节)", self.label, min(self.current * 100 // self.size, 100), self.current, self.size)
+        percent = min(self.current * 100 // self.size, 100)
+        self.logger.info("%s: %d%% (%s / %s)", self.label, percent, format_bytes(self.current), format_bytes(self.size))
 
     def update(self, count: int):
         with self.lock:

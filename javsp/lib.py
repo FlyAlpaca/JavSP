@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-__all__ = ["re_escape", "resource_path", "strftime_to_minutes", "detect_special_attr"]
+__all__ = ["re_escape", "resource_path", "format_bytes", "strftime_to_minutes", "detect_special_attr"]
 
 
 _special_chars_map = {i: "\\" + chr(i) for i in b"()[]{}?*+|^$\\."}
@@ -19,6 +19,18 @@ def re_escape(s: str) -> str:
 def resource_path(path: str) -> str:
     """获取随项目发布的运行时资源路径。"""
     return str(Path(__file__).parent.parent / path)
+
+
+def format_bytes(size: int | float) -> str:
+    """按 1024 进位，整数个字节直接显示，换算后保留两位小数。"""
+    if isinstance(size, int) and abs(size) < 1024:
+        return f"{size} B"
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        # 按显示精度判断进位，避免出现 1024.00 KiB。
+        if round(abs(size), 2) < 1024:
+            return f"{size:.2f} {unit}"
+        size /= 1024
+    return f"{size:.2f} EiB"
 
 
 def strftime_to_minutes(s: str) -> int:

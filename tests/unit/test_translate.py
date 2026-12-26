@@ -1,6 +1,7 @@
 """本地模型准备、请求和元数据翻译的离线测试。"""
 
 import hashlib
+import logging
 import re
 import sys
 import threading
@@ -13,6 +14,7 @@ import requests
 
 from javsp.config import Translator, load_config
 from javsp.datatype import MovieInfo
+from javsp.download import DownloadProgress
 from javsp.translate import (
     MODELS,
     LocalTranslator,
@@ -222,10 +224,6 @@ def test_oversized_segment_is_discarded(tmp_path, small_model, model_server):
 
 
 def test_terminal_progress_uses_single_tqdm_bar(monkeypatch):
-    import logging
-
-    from javsp.download import DownloadProgress
-
     bar = MagicMock()
     constructor = MagicMock(return_value=bar)
     monkeypatch.setattr("javsp.download.tqdm", constructor)
@@ -235,15 +233,13 @@ def test_terminal_progress_uses_single_tqdm_bar(monkeypatch):
     assert constructor.call_args.kwargs["initial"] == 25
     assert constructor.call_args.kwargs["disable"] is False
     assert constructor.call_args.kwargs["file"] is sys.stdout
+    assert constructor.call_args.kwargs["unit_scale"] is True
+    assert constructor.call_args.kwargs["unit_divisor"] == 1024
     bar.update.assert_called_once_with(20)
     bar.close.assert_called_once()
 
 
 def test_progress_logs_when_stdout_is_redirected(monkeypatch, caplog):
-    import logging
-
-    from javsp.download import DownloadProgress
-
     bar = MagicMock()
     constructor = MagicMock(return_value=bar)
     monkeypatch.setattr("javsp.download.tqdm", constructor)
@@ -251,12 +247,32 @@ def test_progress_logs_when_stdout_is_redirected(monkeypatch, caplog):
     monkeypatch.setattr("javsp.download.sys.stderr.isatty", lambda: True)
     caplog.set_level("INFO", logger="javsp.crawl.r18dev")
 
-    with DownloadProgress(100, 0, "下载 R18.dev 数据库", logging.getLogger("javsp.crawl.r18dev")) as progress:
-        progress.update(100)
+    with DownloadProgress(1024, 0, "下载 R18.dev 数据库", logging.getLogger("javsp.crawl.r18dev")) as progress:
+        progress.update(1023)
+        progress.update(1)
 
     assert constructor.call_args.kwargs["disable"] is True
-    assert "下载 R18.dev 数据库: 0%" in caplog.text
-    assert "下载 R18.dev 数据库: 100%" in caplog.text
+    assert caplog.messages == [
+        "下载 R18.dev 数据库: 0% (0 B / 1.00 KiB)",
+        "下载 R18.dev 数据库: 99% (1023 B / 1.00 KiB)",
+        "下载 R18.dev 数据库: 100% (1.00 KiB / 1.00 KiB)",
+    ]
+
+
+def test_resumed_download_scales_current_and_total_independently(monkeypatch, caplog):
+    monkeypatch.setattr("javsp.download.sys.stdout.isatty", lambda: False)
+    caplog.set_level("INFO", logger="javsp.translate")
+    initial = 512 * 1024
+    total = 1024**3
+    with DownloadProgress(total, initial, "下载翻译模型", logging.getLogger("javsp.translate")) as progress:
+        progress.update(total // 4 - initial)
+        progress.update(3 * total // 4)
+
+    assert caplog.messages == [
+        "下载翻译模型: 0% (512.00 KiB / 1.00 GiB)",
+        "下载翻译模型: 25% (256.00 MiB / 1.00 GiB)",
+        "下载翻译模型: 100% (1.00 GiB / 1.00 GiB)",
+    ]
 
 
 def test_missing_model_offline_fails(tmp_path, small_model):

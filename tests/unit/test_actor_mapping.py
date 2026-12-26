@@ -393,6 +393,17 @@ def test_atomic_publication_failure_keeps_old_mapping(tmp_path, monkeypatch):
     assert not list(tmp_path.glob(".actor-mapping-*"))
 
 
+def test_single_connection_progress_without_content_length(monkeypatch, caplog):
+    response = Response(body=b"x" * 1536)
+    del response.headers["Content-Length"]
+    clock = iter([0, 1, 30])
+    monkeypatch.setattr(actors.time, "monotonic", lambda: next(clock))
+    caplog.set_level("INFO", logger=actors.__name__)
+
+    assert actors._read_mapping_response(response) == response.body
+    assert "演员映射已下载 1.50 KiB" in caplog.messages
+
+
 def test_size_and_download_time_limits_preserve_cache(tmp_path, monkeypatch):
     path = tmp_path / "actor-mapping.xml"
     prepare_actor_mapping(path, session=Session())

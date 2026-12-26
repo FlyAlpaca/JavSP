@@ -18,7 +18,7 @@ __all__ = [
 
 
 from javsp.datatype import Movie
-from javsp.lib import re_escape
+from javsp.lib import format_bytes, re_escape
 from javsp.scan.avid import get_cid, get_id, guess_av_type, normalize_id
 from javsp.workflow.models import ScanResult
 
@@ -262,11 +262,8 @@ def get_fmt_size(file_or_size) -> str:
         size = file_or_size
     else:
         size = os.path.getsize(file_or_size)
-    for unit in ["", "Ki", "Mi", "Gi", "Ti"]:
-        # 1023.995: to avoid rounding bug when format str, e.g. 1048571 -> 1024.0 KiB
-        if abs(size) < 1023.995:
-            return f"{size:3.2f} {unit}B"
-        size /= 1024.0
+    # 图片日志中的文件大小和速率即使不足 1 KiB 也保留两位小数。
+    return format_bytes(float(size))
 
 
 SUB_EXTENSIONS = (".srt", ".ass")
