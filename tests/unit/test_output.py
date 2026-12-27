@@ -57,6 +57,29 @@ def test_planning_is_read_only_and_does_not_mutate_input(scene, tmp_path):
     assert len(plan.operations) == 2
 
 
+@pytest.mark.parametrize("when", ["planning", "preparing"])
+@pytest.mark.parametrize("kind", ["directory", "symlink"])
+def test_artifacts_require_regular_files_at_both_checks(scene, tmp_path, when, kind):
+    movie, info, cfg = scene
+    planner = OutputPlanner(cfg)
+    if when == "preparing":
+        plan = planner.plan(movie, info)
+    target = tmp_path / "out" / "movie.nfo"
+    target.parent.mkdir()
+    if kind == "directory":
+        target.mkdir()
+    else:
+        target.symlink_to(movie.files[0])
+    with pytest.raises(ValueError, match="产物目标不是普通文件"):
+        if when == "planning":
+            planner.plan(movie, info)
+        else:
+            OutputExecutor(cfg).prepare(plan)
+    assert target.is_dir() if kind == "directory" else target.is_symlink()
+    assert Path(movie.files[0]).read_bytes() == b"video content"
+    assert not list(tmp_path.rglob(".javsp-*"))
+
+
 def test_success_commits_all_artifacts(scene, tmp_path):
     movie, info, cfg = scene
     result = OutputExecutor(cfg).execute(OutputPlanner(cfg).plan(movie, info))

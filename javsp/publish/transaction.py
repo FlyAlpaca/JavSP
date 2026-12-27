@@ -148,7 +148,7 @@ class FileTransaction:
     def mkdir(self, parent):
         missing = []
         current = Path(parent)
-        while not current.exists():
+        while current != current.parent and not current.exists():
             missing.append(current)
             current = current.parent
         for path in reversed(missing):
@@ -159,6 +159,19 @@ class FileTransaction:
     def check(path, expected):
         if _stamp(path) != expected:
             raise OSError(f"文件在规划/准备后被修改: {path}")
+
+    def _stage_copy(self, source, target, expected):
+        """跨设备转移、硬链接回退和逆向恢复共用复制校验。"""
+        staged = self.temp(target)
+        shutil.copy2(source, staged)
+        self.check(source, expected)
+        stamp = _stamp(staged)
+        if stamp is None or not stat.S_ISREG(stamp[2]) or stamp[3] != expected[3]:
+            raise OSError(f"暂存副本类型或大小校验失败: {source}")
+        if os.path.lexists(target):
+            raise FileExistsError(f"File exists: {target}")
+        self._guard(source, target, staged)
+        return staged, stamp
 
     @staticmethod
     def _install(entry, source, *, link=False):
@@ -201,14 +214,9 @@ class FileTransaction:
                 entry.source_stamp = entry.stamp
                 self.check(operation.source, entry.source_stamp)
             return
-        staged = self.temp(operation.target)
-        shutil.copy2(operation.source, staged)
-        self.check(operation.source, operation.source_stamp)
-        entry.incoming_stamp = _stamp(staged)
-        if entry.incoming_stamp is None or entry.incoming_stamp[3] != operation.source_stamp[3]:
-            raise OSError(f"跨设备复制大小校验失败: {operation.source}")
-        if os.path.lexists(operation.target):
-            raise FileExistsError(f"File exists: {operation.target}")
+        # 原转移已失败，复制期间出现的同源硬链接不属于本次事务。
+        entry.incoming_stamp = None
+        staged, entry.incoming_stamp = self._stage_copy(operation.source, operation.target, operation.source_stamp)
         self._install(entry, staged)
         if not operation.hardlink:
             self.check(operation.source, operation.source_stamp)
@@ -253,6 +261,24 @@ class FileTransaction:
             else:
                 raise OSError(f"备份操作状态不明，保留文件: {entry.backup}")
 
+    def _restore_source(self, entry):
+        if os.path.lexists(entry.source):
+            raise FileExistsError(f"回滚源路径已存在: {entry.source}")
+        try:
+            _rename_new(entry.target, entry.source)
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            staged, stamp = self._stage_copy(entry.target, entry.source, entry.stamp)
+            _rename_new(staged, entry.source)
+            # 发布后再次确认两份文件，才可删除留在目标端的副本。
+            self.check(entry.target, entry.stamp)
+            _verified_stamp(entry.source, stamp)
+            os.unlink(entry.target)
+        else:
+            _verified_stamp(entry.source, entry.stamp)
+        entry.source_removed = False
+
     def rollback(self):
         errors = []
         for entry in reversed(self.entries):
@@ -262,30 +288,7 @@ class FileTransaction:
                 if entry.installed:
                     self.check(entry.target, entry.stamp)
                     if entry.source and entry.source_removed:
-                        if os.path.lexists(entry.source):
-                            raise FileExistsError(f"回滚源路径已存在: {entry.source}")
-                        # 回跨设备时先复制验证，再删除可恢复的目标副本。
-                        try:
-                            _rename_new(entry.target, entry.source)
-                        except OSError as error:
-                            if error.errno != errno.EXDEV:
-                                raise
-                            staged = self.temp(entry.source)
-                            shutil.copy2(entry.target, staged)
-                            self.check(entry.target, entry.stamp)
-                            staged_stamp = _stamp(staged)
-                            if staged_stamp is None or staged_stamp[3] != entry.stamp[3]:
-                                raise OSError(f"回滚复制大小校验失败: {entry.source}")
-                            if os.path.lexists(entry.source):
-                                raise FileExistsError(f"回滚源路径已存在: {entry.source}")
-                            self._guard(entry.source, entry.target, staged)
-                            _rename_new(staged, entry.source)
-                            self.check(entry.target, entry.stamp)
-                            _verified_stamp(entry.source, staged_stamp)
-                            os.unlink(entry.target)
-                        else:
-                            _verified_stamp(entry.source, entry.stamp)
-                        entry.source_removed = False
+                        self._restore_source(entry)
                     else:
                         if entry.source:
                             self.check(entry.source, entry.source_stamp)

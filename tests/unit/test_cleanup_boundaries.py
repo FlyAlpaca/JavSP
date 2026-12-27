@@ -166,3 +166,32 @@ def test_protected_runtime_files_and_cache_directory(scene):
     SourceCleanup(root, cfg, ScanResult(), protected_paths=(cache, config)).run(BatchResult(0))
     assert all(path.read_bytes() == b"resource" for path in resources)
     assert not old.exists()
+
+
+@pytest.mark.parametrize("failure", ["missing", "loop", "denied"])
+def test_cleanup_requires_resolvable_resource_paths(scene, tmp_path, monkeypatch, failure):
+    root, cfg = scene
+    models = root / "models"
+    models.mkdir()
+    model = models / "model.gguf"
+    model.write_bytes(b"model")
+    alias = tmp_path / "model-link"
+    if failure == "loop":
+        alias.symlink_to(alias)
+    elif failure == "denied":
+        alias.symlink_to(models, target_is_directory=True)
+        readlink = os.readlink
+
+        def denied(path, *args, **kwargs):
+            if Path(path) == alias:
+                raise PermissionError("readlink denied")
+            return readlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "readlink", denied)
+    batch = BatchResult(0)
+    SourceCleanup(root, cfg, ScanResult(), protected_paths=[alias]).run(batch)
+    if failure == "missing":
+        assert not model.exists()
+    else:
+        assert model.read_bytes() == b"model"
+        assert any("无法确认运行资源位置" in warning for warning in batch.warnings)

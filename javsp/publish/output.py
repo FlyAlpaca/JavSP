@@ -2,7 +2,6 @@
 
 import logging
 import os
-import stat
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +18,8 @@ from javsp.publish.media import (
 )
 from javsp.publish.naming import validate_output_paths
 from javsp.publish.nfo import write_nfo
-from javsp.publish.planner import OutputPlan, _file_operations, _snapshot, _validate_targets
-from javsp.publish.transaction import FileTransaction, _key, _stamp
+from javsp.publish.planner import OutputPlan, _artifact_stamp, _file_operations, _snapshot, _validate_targets
+from javsp.publish.transaction import FileTransaction, _key
 from javsp.workflow.models import OutputResult, Stage, StageEvent
 
 logger = logging.getLogger(__name__)
@@ -107,8 +106,9 @@ class OutputExecutor:
         nfo = tx.temp(movie.nfo_file, ".nfo")
         write_nfo(movie.info, nfo, self.cfg)
         artifacts.append((nfo, movie.nfo_file))
-        validate_output_paths([target for _, target in artifacts], self.cfg)
-        _validate_targets(plan.operations, [target for _, target in artifacts], movie.files)
+        paths = [target for _, target in artifacts]
+        validate_output_paths(paths, self.cfg)
+        _validate_targets(plan.operations, paths, movie.files)
         for staged, target in artifacts:
             if target == movie.nfo_file:
                 etree.parse(staged)
@@ -126,10 +126,7 @@ class OutputExecutor:
             movie.info.field_sources.pop("cover", None)
         # 同批次其他影片可能正在替换旧文件。必须等待其提交或回滚完成后再采集快照。
         with self.resources.output_lock if self.resources else nullcontext():
-            targets = [(staged, target, _stamp(target)) for staged, target in artifacts]
-            for _, target, stamp in targets:
-                if stamp and not stat.S_ISREG(stamp[2]):
-                    raise ValueError(f"产物目标不是普通文件: {target}")
+            targets = [(staged, target, _artifact_stamp(target)) for staged, target in artifacts]
             return movie, targets, warnings
 
     def execute_files(self, movie, hardlink=False):
@@ -166,7 +163,7 @@ class OutputExecutor:
     def prepare(self, plan: OutputPlan) -> PreparedOutput:
         self.committed_result = None
         validate_output_paths([op.target for op in plan.operations if not op.skip] + list(plan.artifacts), self.cfg)
-        prepared = PreparedOutput(plan, _snapshot(plan.movie), FileTransaction(), [], list(plan.warnings))
+        prepared = PreparedOutput(plan, plan.movie, FileTransaction(), [], list(plan.warnings))
         for warning in prepared.warnings:
             logger.warning(warning)
         try:
@@ -176,6 +173,8 @@ class OutputExecutor:
             if plan.generate:
                 prepared.movie, prepared.artifacts, warnings = self._prepare(plan, prepared.transaction)
                 prepared.warnings.extend(warnings)
+            else:
+                prepared.movie = _snapshot(plan.movie)
             if self.resources:
                 self.resources.check()
             return prepared

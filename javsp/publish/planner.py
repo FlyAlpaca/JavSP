@@ -2,6 +2,7 @@
 
 import os
 import re
+import stat
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -113,7 +114,7 @@ def _file_operations(movie, cfg, hardlink):
             raise FileExistsError(f"File exists: {target}")
         occupied.add(_key(target))
         stamp = _stamp(source)
-        if stamp is None or not os.path.isfile(source) or os.path.islink(source):
+        if stamp is None or not stat.S_ISREG(stamp[2]):
             raise ValueError(f"影片源文件不存在或不是普通文件: {source}")
         operations.append(FileOperation(source, target, stamp, hardlink))
         stem = Path(source).stem.casefold()
@@ -133,10 +134,18 @@ def _file_operations(movie, cfg, hardlink):
             if skip:
                 warnings.append(f"字幕文件已存在，跳过: '{target}'")
             occupied.add(_key(target))
-            if source.is_symlink() and not skip:
-                raise ValueError(f"字幕源文件不是普通文件: {source}")
-            operations.append(FileOperation(str(source), target, _stamp(source), hardlink, skip))
+            stamp = _stamp(source)
+            if not skip and (stamp is None or not stat.S_ISREG(stamp[2])):
+                raise ValueError(f"字幕源文件不存在或不是普通文件: {source}")
+            operations.append(FileOperation(str(source), target, stamp, hardlink, skip))
     return tuple(operations), tuple(warnings)
+
+
+def _artifact_stamp(path):
+    stamp = _stamp(path)
+    if stamp is not None and not stat.S_ISREG(stamp[2]):
+        raise ValueError(f"产物目标不是普通文件: {path}")
+    return stamp
 
 
 def _validate_targets(operations, artifacts, sources=()):
@@ -176,6 +185,5 @@ class OutputPlanner:
         validate_output_paths([op.target for op in operations if not op.skip] + artifacts, self.cfg)
         _validate_targets(operations, artifacts, planned.files)
         for path in artifacts:
-            if os.path.lexists(path) and (not os.path.isfile(path) or os.path.islink(path)):
-                raise ValueError(f"产物目标不是普通文件: {path}")
+            _artifact_stamp(path)
         return OutputPlan(planned, operations, tuple(artifacts), warnings)

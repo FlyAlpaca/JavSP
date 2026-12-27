@@ -40,13 +40,12 @@ class SourceCleanup:
         self.protected = set()
         self.protected_parents = set()
         self.snapshot = _Tree()
-        self.moved_stamps = {}
         self.warnings = []
         self.source_files = {Path(os.path.abspath(source)) for movie in scan.movies for source in movie.files}
         self.output_prefix = self._output_prefix(cfg.summarizer.path.output_folder_pattern)
         if not self.enabled:
             return
-        if self.output_prefix is None or self.output_prefix == self.root or self.root.is_relative_to(self.output_prefix):
+        if self.output_prefix is None or self.root.is_relative_to(self.output_prefix):
             self.enabled = False
             self.warnings.append("无法确定独立的输出目录保护范围，跳过源目录清理")
             return
@@ -84,9 +83,10 @@ class SourceCleanup:
             if resource is None:
                 continue
             try:
-                # 配置可能通过符号链接引用扫描目录内的资源。
-                paths_to_keep = {Path(os.path.abspath(resource)), Path(resource).resolve()}
-            except (OSError, RuntimeError) as error:
+                # 资源可以尚未创建，但必须能确认已有链接的真实指向。
+                resolved = os.path.realpath(resource, strict=os.path.ALLOW_MISSING)
+                paths_to_keep = {Path(os.path.abspath(resource)), Path(resolved)}
+            except OSError as error:
                 self._protect(self.root)
                 self.warnings.append(f"无法确认运行资源位置，跳过清理: {error}")
                 return
@@ -154,7 +154,7 @@ class SourceCleanup:
                     tree.files[path] = stamp
         return groups
 
-    def _check_ancestors(self, path, directories=None):
+    def _check_ancestors(self, path):
         # 根目录的大小和时间会随文件移动而变化，只比较身份与类型。
         root_stamp = _stamp(self.root)
         if root_stamp is None or root_stamp[:3] != self.root_stamp[:3] or not stat.S_ISDIR(root_stamp[2]):
@@ -172,10 +172,8 @@ class SourceCleanup:
                 raise _UnsafeCleanup(f"目录位于其他挂载点: {parent}")
             if parent.name.startswith(".javsp-") or (self.ignored and self.ignored.match(parent.name)):
                 raise _UnsafeCleanup(f"目录属于恢复材料或扫描排除目录: {parent}")
-            expected = (directories or {}).get(parent, self.snapshot.directories.get(parent))
-            if expected is not None and stamp[:3] != expected:
+            if self.snapshot.directories.get(parent) != stamp[:3]:
                 raise _UnsafeCleanup(f"源目录在清理前被替换: {parent}")
-        return root_stamp
 
     def _inventory(self, path, *, snapshot=False):
         tree = _Tree()
@@ -241,10 +239,10 @@ class SourceCleanup:
                 raise _UnsafeCleanup(f"本轮影片缺少成功转移记录: {source}")
             if source not in moved:
                 continue
-            target = moved[source]
+            target, expected_stamp = moved[source]
             target_stamp = _stamp(target)
             if (os.path.lexists(source) or target_stamp is None or not stat.S_ISREG(target_stamp[2])
-                    or target_stamp[3] != source_stamp[3] or target_stamp != self.moved_stamps.get(target)):
+                    or target_stamp[3] != source_stamp[3] or target_stamp != expected_stamp):
                 raise _UnsafeCleanup(f"无法确认文件转移结果: {source} -> {target}")
             targets[target] = target_stamp
         current = self._inventory(path)
@@ -262,7 +260,7 @@ class SourceCleanup:
                 targets.update(transferred)
                 for source, stamp in sorted(tree.files.items()):
                     # 每次移动前核对祖先身份，避免目录被替换后沿链接操作。
-                    self._check_ancestors(source.parent, tree.directories)
+                    self._check_ancestors(source.parent)
                     target = tx.temp(self.root / "source-cleanup")
                     os.unlink(target)
                     tx.move(FileOperation(str(source), target, stamp))
@@ -271,12 +269,11 @@ class SourceCleanup:
                 remaining = self._inventory(path)
                 if remaining.files or remaining.directories != tree.directories:
                     raise _UnsafeCleanup(f"暂存后源目录出现新增内容或目录变化: {path}")
-            self._check_root_changes(tx.workspaces.values())
+            self._check_children(self.root, {Path(path) for path in tx.workspaces.values()})
             self._check_boundaries(staged=True)
             for target, stamp in targets.items():
                 tx.check(target, stamp)
-            for entry in tx.entries:
-                tx.check(entry.target, entry.stamp)
+            tx.verify()
         except BaseException as cause:
             tx.recover(cause)
             self.warnings.extend(tx.cleanup())
@@ -297,7 +294,7 @@ class SourceCleanup:
         for path, tree in selected.items():
             for directory in sorted(tree.directories, key=lambda item: len(item.parts), reverse=True):
                 try:
-                    self._check_ancestors(directory, tree.directories)
+                    self._check_ancestors(directory)
                     os.rmdir(directory)
                 except (OSError, _UnsafeCleanup) as error:
                     self.warnings.append(f"删除空源目录失败，保留 {directory}: {error}")
@@ -305,7 +302,6 @@ class SourceCleanup:
                 logger.info("已清理源目录残留: %s", path)
 
     def _prepare(self, batch):
-        self._check_ancestors(self.root)
         moved = {}
         for job in batch.jobs:
             if job.success:
@@ -313,13 +309,12 @@ class SourceCleanup:
                     self._protect(Path(os.path.abspath(file)))
                 for source, target in job.output.moved_files:
                     destination = Path(os.path.abspath(target))
-                    moved[Path(os.path.abspath(source))] = destination
-                    self.moved_stamps[destination] = job.output.moved_stamps.get(target)
+                    moved[Path(os.path.abspath(source))] = destination, job.output.moved_stamps.get(target)
                     self._protect(destination)
         for source in self.source_files - moved.keys():
             self._protect(source.parent)
             self.warnings.append(f"保留失败或缺少成功转移记录的影片目录: {source.parent}")
-        self._check_root_changes()
+        self._check_children(self.root)
 
         for file, stamp in self.snapshot.files.items():
             if file not in moved and self._valid_video(file, stamp):
@@ -327,9 +322,6 @@ class SourceCleanup:
                     self._protect(file.parent)
                     self.warnings.append(f"保留有效未处理影片及配套目录: {file.parent}")
         return moved
-
-    def _check_root_changes(self, workspaces=()):
-        self._check_children(self.root, {Path(path) for path in workspaces})
 
     def _check_children(self, directory, workspaces=()):
         self._check_ancestors(directory)
@@ -354,19 +346,16 @@ class SourceCleanup:
                 self.warnings.append(f"保留 {directory}: {error}")
 
     def run(self, batch):
-        if (not self.enabled or batch.aborted or batch.error or batch.pending or len(batch.jobs) != batch.total
-                or any(job.cancelled or job.interruption or (job.error and not job.error.recovered) for job in batch.jobs)):
-            batch.warnings.extend(self.warnings)
-            for warning in self.warnings:
-                logger.warning(warning)
-            return
-
-        # 先核对所有候选，选取互不重叠的最上层合格目录，避免父子清理互相改变快照。
-        selected = {}
         try:
+            if (not self.enabled or batch.aborted or batch.error or batch.pending or len(batch.jobs) != batch.total
+                    or any(job.cancelled or job.interruption or (job.error and not job.error.recovered) for job in batch.jobs)):
+                return
+
             moved = self._prepare(batch)
             self._protect_hardlinks(moved)
             self._check_boundaries()
+            # 先核对所有候选，选取互不重叠的最上层合格目录，避免父子清理互相改变快照。
+            selected = {}
             for path, original in self._candidates().items():
                 if self._protected(path):
                     continue

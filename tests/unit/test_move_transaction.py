@@ -186,6 +186,25 @@ def test_conflicting_external_link_to_source_is_not_rolled_back(scene, monkeypat
     assert (dst / "renamed-CD1.mp4").samefile(movie.files[0])
 
 
+def test_external_link_created_during_failed_copy_survives_rollback(scene, monkeypatch):
+    movie, _, dst = scene
+    target = dst / "renamed-CD1.mp4"
+
+    def cross_device(source, destination):
+        raise OSError(errno.EXDEV, "cross device")
+
+    def failed_copy(source, staged):
+        target.hardlink_to(source)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(transaction, "_rename_new", cross_device)
+    monkeypatch.setattr(transaction.shutil, "copy2", failed_copy)
+    with pytest.raises(OSError, match="disk full"):
+        OutputExecutor(load_config()).execute_files(movie)
+    assert target.samefile(movie.files[0])
+    assert not list(dst.glob(".javsp-*"))
+
+
 def test_final_check_detects_same_size_replacement_of_earlier_disc(scene, monkeypatch):
     movie, src, dst = scene
     move = transaction.FileTransaction.move

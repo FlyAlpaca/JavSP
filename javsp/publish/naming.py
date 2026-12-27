@@ -25,13 +25,7 @@ def _filesystem_limits(path: Path, cache):
     """每次规划独立缓存；新路径逐级检查，以免跳过中间的挂载点。"""
     parent = path.parent
     missing = []
-    while parent not in cache and parent != parent.parent:
-        try:
-            if parent.is_dir():
-                break
-        except OSError:
-            # 规划中的名称可能已经超限；向上寻找可查询的现有目录。
-            pass
+    while parent not in cache and parent != parent.parent and not parent.is_dir():
         missing.append(parent)
         parent = parent.parent
     if parent not in cache:
