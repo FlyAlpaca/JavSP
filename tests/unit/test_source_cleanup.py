@@ -572,3 +572,50 @@ def test_failure_protects_original_directory_but_cleans_other_residuals(
     assert folder.exists() == shared_directory
     assert not historical.exists() and not (root / "old.jpg").exists()
     assert Path(movie.files[0]).read_bytes() == b"video" and batch.warnings
+
+
+def test_wide_cleanup_scans_root_a_fixed_number_of_times(scene, monkeypatch):
+    cfg, root, _ = empty_scene(scene)
+    for i in range(50):
+        (root / f"{i}.jpg").write_bytes(b"old")
+    scandir = os.scandir
+    root_visits = 0
+
+    def counted(path):
+        nonlocal root_visits
+        if not isinstance(path, int) and Path(path) == root:
+            root_visits += 1
+        return scandir(path)
+
+    monkeypatch.setattr(source_cleanup.os, "scandir", counted)
+    batch = BatchResult(0)
+    SourceCleanup(root, cfg, ScanResult()).run(batch)
+    # 建立快照、清理前、整批暂存后。候选数量不应放大根目录读取次数。
+    assert root_visits == 3
+    assert not batch.warnings and not list(root.iterdir())
+
+
+def test_change_in_earlier_directory_during_staging_restores_all_siblings(scene, monkeypatch):
+    cfg, root, folder = empty_scene(scene)
+    sibling = root / "sibling"
+    sibling.mkdir()
+    (sibling / "old.jpg").write_bytes(b"image")
+    originals = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    move = transaction.FileTransaction.move
+    directories = []
+
+    def change_previous(tx, operation):
+        move(tx, operation)
+        parent = Path(operation.source).parent
+        if parent not in directories:
+            directories.append(parent)
+            if len(directories) == 2:
+                (directories[0] / "new.mp4").write_bytes(b"new")
+
+    monkeypatch.setattr(transaction.FileTransaction, "move", change_previous)
+    batch = BatchResult(0)
+    SourceCleanup(root, cfg, ScanResult()).run(batch)
+    assert set(directories) == {folder, sibling}
+    assert (directories[0] / "new.mp4").read_bytes() == b"new"
+    assert all(path.read_bytes() == content for path, content in originals.items())
+    assert batch.warnings and not batch.aborted and not list(root.glob(".javsp-*"))

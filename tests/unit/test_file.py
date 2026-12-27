@@ -1,4 +1,6 @@
 import os
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -43,6 +45,41 @@ def test_single_movie(prepare_files):
     assert len(movies[0].files) == 1
     basenames = [os.path.basename(i) for i in movies[0].files]
     assert basenames[0] == "ABC-123.mp4"
+
+
+@pytest.mark.parametrize("skip_nfo", [True, False])
+def test_scan_reads_each_directory_once_and_prunes_subtrees(tmp_path, monkeypatch, skip_nfo):
+    regular = tmp_path / "regular"
+    tagged = tmp_path / "tagged"
+    nested = tagged / "nested"
+    ignored = tmp_path / "#不要扫描"
+    for number, folder in enumerate((tmp_path, regular, tagged, nested, ignored), start=123):
+        folder.mkdir(exist_ok=True)
+        (folder / f"ABC-{number}.mp4").write_bytes(b"video")
+    for folder in (tmp_path, tagged):
+        (folder / "movie.NFO").touch()
+    cfg = load_config()
+    scanner = Scanner(cfg.model_copy(update={
+        "scanner": cfg.scanner.model_copy(update={"minimum_size": 0, "skip_nfo_dir": skip_nfo}),
+    }))
+    visits = Counter()
+    scandir = os.scandir
+
+    def counted(path):
+        visits[Path(path)] += 1
+        return scandir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", counted)
+        patch.setattr(os, "listdir", lambda path: pytest.fail(f"额外遍历了目录 {path}"))
+        result = scanner.scan(tmp_path)
+
+    expected = [tmp_path, regular, tagged] if skip_nfo else [tmp_path, regular, tagged, nested]
+    assert visits == Counter(expected)
+    assert {Path(path) for path in result.skipped} == ({ignored, tagged} if skip_nfo else {ignored})
+    assert {movie.dvdid for movie in result.movies} == (
+        {"ABC-123", "ABC-124"} if skip_nfo else {"ABC-123", "ABC-124", "ABC-125", "ABC-126"}
+    )
 
 
 # 多个分片以数字排序: 012
@@ -153,7 +190,7 @@ def test_small_slices_with_same_name_are_grouped_by_folder(tmp_path):
     assert not result.duplicates and not result.skipped
 
 
-@pytest.mark.parametrize("name", ["CD3.mp4", "CD2.mkv", "part2.mp4"])
+@pytest.mark.parametrize("name", ["CD3.mp4", "CD2.mkv", "part2.mp4", "CD2 1080p.mp4", "CD02-720p.mp4"])
 def test_uncertain_small_slice_preserves_entire_group(tmp_path, name):
     folder = tmp_path / "ABC-123"
     folder.mkdir()

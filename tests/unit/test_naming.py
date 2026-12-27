@@ -1,5 +1,6 @@
 """输出名称的字节限制、完整路径预算和规划失败边界。"""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -128,10 +129,53 @@ def test_no_move_only_shortens_artifact_names(tmp_path, cfg):
 
 
 def test_filesystem_name_limit_is_honored(tmp_path, cfg, monkeypatch):
-    import os
-
     monkeypatch.setattr(os, 'pathconf', lambda path, name: 64 if name == 'PC_NAME_MAX' else 4096)
     movie = movie_at(tmp_path, title='标题' * 30)
     cfg = configure(cfg, output_folder_pattern='out/{num}/{title}', length_maximum=4095)
     plan = OutputPlanner(cfg, root=tmp_path).plan(movie, movie.info)
     assert len(Path(plan.movie.save_dir).name.encode('utf-8')) <= 64
+
+
+@pytest.mark.parametrize("title", ["短标题", "中文标题" * 100], ids=["short", "long"])
+def test_names_reuse_limits_only_within_one_call(tmp_path, cfg, monkeypatch, title):
+    movie = movie_at(tmp_path, title=title)
+    calls = []
+
+    def pathconf(path, name):
+        calls.append((path, name))
+        return name_max if name == "PC_NAME_MAX" else 4096
+
+    monkeypatch.setattr(os, "pathconf", pathconf, raising=False)
+    for name_max in (255, 128):
+        calls.clear()
+        generate_names(movie, cfg, base_dir=tmp_path)
+        assert calls == [(tmp_path, "PC_NAME_MAX"), (tmp_path, "PC_PATH_MAX")]
+        name = Path(movie.save_dir).name
+        size = len(name.encode("utf-16-le")) // 2 if os.name == "nt" else len(os.fsencode(name))
+        assert size <= name_max
+        assert movie.info.title == title
+
+
+def test_validation_keeps_separate_limits_for_existing_parents(tmp_path, cfg, monkeypatch):
+    strict = tmp_path / "mounted"
+    strict.mkdir()
+    cfg = configure(cfg, length_by_byte=False, length_maximum=4095)
+    name = "长" * 60 if os.name != "nt" else "x" * 180
+
+    def pathconf(path, key):
+        if key == "PC_PATH_MAX":
+            return 4096
+        return 128 if path == strict else 255
+
+    monkeypatch.setattr(os, "pathconf", pathconf, raising=False)
+    with pytest.raises(ValueError, match="单个目录或文件名超过文件系统限制 128"):
+        validate_output_paths([tmp_path / "out" / name, strict / "out" / name], cfg)
+
+
+def test_cached_filesystem_path_limit_still_checks_encoded_length(tmp_path, cfg, monkeypatch):
+    cfg = configure(cfg, length_by_byte=False, length_maximum=4095)
+    target = tmp_path / "out" / "中文标题.jpg"
+    limit = len(os.fsencode(target))
+    monkeypatch.setattr(os, "pathconf", lambda path, key: limit if key == "PC_PATH_MAX" else 255, raising=False)
+    with pytest.raises(ValueError, match=f"完整路径超过文件系统限制 {limit - 1}"):
+        validate_output_paths([target.with_name("a.jpg"), target], cfg)

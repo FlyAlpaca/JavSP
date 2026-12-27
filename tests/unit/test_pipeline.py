@@ -742,20 +742,18 @@ def test_scan_error_prevents_end_cleanup(scene, monkeypatch, failure):
     historical = source / "historical"
     historical.mkdir()
     (historical / "old.nfo").write_bytes(b"keep")
-    if failure == "walk":
-        def fail_walk(root, *, onerror):
-            onerror(PermissionError("unreadable scan"))
-            return iter(())
-        monkeypatch.setattr(scanner_file.os, "walk", fail_walk)
-    else:
+    if failure == "nfo":
         cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"skip_nfo_dir": True})})
-        listdir = os.listdir
-        def fail_listdir(path):
-            if Path(path) == historical:
-                raise PermissionError("unreadable nfo directory")
-            return listdir(path)
-        monkeypatch.setattr(scanner_file.os, "listdir", fail_listdir)
-    with pytest.raises(PermissionError):
+    unreadable = historical if failure == "nfo" else source
+    scandir = os.scandir
+
+    def fail_scandir(path):
+        if Path(path) == unreadable:
+            raise PermissionError("unreadable directory")
+        return scandir(path)
+
+    monkeypatch.setattr(scanner_file.os, "scandir", fail_scandir)
+    with pytest.raises(PermissionError, match="unreadable directory"):
         Pipeline(cfg, translator=object()).run(source)
     assert (historical / "old.nfo").read_bytes() == b"keep"
     assert (source / "ABC-123.mp4").exists()

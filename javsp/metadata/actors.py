@@ -307,11 +307,11 @@ def _mapping_content(path, session, headers, options):
     try:
         assembled = download_file(spec, client=session, options=options, label="下载 GitHub 演员映射", logger=logger)
         content = assembled.read_bytes()
-        ActorMapping.from_xml(content)
-    except (ObjectChanged, ActorMappingError):
+    except ObjectChanged:
         clear_parts(spec)
         raise
     else:
+        # 完整内容已读入内存，统一在发布前校验；无效 XML 也不应保留分片续传。
         clear_parts(spec)
         return content, new_etag
     finally:
@@ -400,8 +400,10 @@ def _update_actor_mapping(path, supplement, session, proxy):
                 logger.debug("演员映射没有更新，复用缓存（%s 条）", cached.row_count)
                 return cached
             raise ActorMappingError("演员映射返回 304 但没有对应有效缓存")
-        updated = ActorMapping.from_xml(content, supplement=supplement)
-        if cached is None or content != cached_content:
+        if cached is not None and content == cached_content:
+            updated = cached
+        else:
+            updated = ActorMapping.from_xml(content, supplement=supplement)
             _atomic_write(path, content)
     except (requests.RequestException, DownloadError, ActorMappingError, OSError, ValueError) as error:
         if cached is not None:

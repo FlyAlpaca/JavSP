@@ -39,14 +39,14 @@ def test_scan_unreadable_child_stops(tmp_path, monkeypatch):
     movie_file = tmp_path / "ABC-123.mp4"
     with movie_file.open("wb") as stream:
         stream.truncate(512 * 2**20)
-    original_listdir = os.listdir
+    original_scandir = os.scandir
 
-    def listdir(path):
+    def scandir(path):
         if os.fspath(path) == str(inaccessible):
             raise PermissionError("denied")
-        return original_listdir(path)
+        return original_scandir(path)
 
-    monkeypatch.setattr(file.os, "listdir", listdir)
+    monkeypatch.setattr(file.os, "scandir", scandir)
     with pytest.raises(PermissionError, match="denied"):
         file.Scanner(config.load_config()).scan(str(tmp_path))
     assert movie_file.exists()

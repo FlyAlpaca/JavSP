@@ -4,7 +4,8 @@ import logging
 import os
 import re
 import stat
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, field
 from pathlib import Path
 from string import Formatter
 
@@ -22,12 +23,8 @@ class _UnsafeCleanup(ValueError):
 
 @dataclass
 class _Tree:
-    files: dict[Path, tuple]
-    directories: dict[Path, tuple]
-
-
-def _overlaps(left, right):
-    return left.is_relative_to(right) or right.is_relative_to(left)
+    files: dict[Path, tuple] = field(default_factory=dict)
+    directories: dict[Path, tuple] = field(default_factory=dict)
 
 
 class SourceCleanup:
@@ -41,8 +38,8 @@ class SourceCleanup:
         self.ignored = re.compile("|".join(patterns)) if patterns else None
         # skip_nfo_dir 和过小文件属于扫描筛选，不是清理排除规则。
         self.protected = set()
-        self.trees = {}
-        self.directory_stamps = {}
+        self.protected_parents = set()
+        self.snapshot = _Tree()
         self.warnings = []
         self.source_files = {Path(os.path.abspath(source)) for movie in scan.movies for source in movie.files}
         self.output_prefix = self._output_prefix(cfg.summarizer.path.output_folder_pattern)
@@ -52,12 +49,12 @@ class SourceCleanup:
             self.enabled = False
             self.warnings.append("无法确定独立的输出目录保护范围，跳过源目录清理")
             return
-        self.protected.add(self.output_prefix)
+        self._protect(self.output_prefix)
         if cfg.summarizer.filemove_log:
-            self.protected.add(self.root / "filemove.log")
+            self._protect(self.root / "filemove.log")
         for handler in logging.getLogger("filemove").handlers:
             if isinstance(handler, logging.FileHandler):
-                self.protected.add(Path(handler.baseFilename))
+                self._protect(Path(handler.baseFilename))
         for path in self.protected:
             if path != self.output_prefix and path.is_relative_to(self.root) and path.exists():
                 self.warnings.append(f"保留正在使用的文件移动日志: {path}")
@@ -65,7 +62,7 @@ class SourceCleanup:
             self.root_stamp = _stamp(self.root)
             if self.root_stamp is None or not stat.S_ISDIR(self.root_stamp[2]):
                 raise OSError("扫描根目录不是普通目录")
-            self._snapshot(self.root)
+            self.snapshot = self._inventory(self.root, snapshot=True)
         except OSError as error:
             self.enabled = False
             self.warnings.append(f"无法检查扫描根目录，跳过清理: {error}")
@@ -86,45 +83,32 @@ class SourceCleanup:
         return (path.suffix.lower() in self.extensions and stamp[3] >= self.cfg.scanner.minimum_size
                 and bool(get_cid(str(path)) or get_id(str(path), self.cfg)))
 
-    def _snapshot(self, directory):
-        stamp = _stamp(directory)
-        if stamp is None or not stat.S_ISDIR(stamp[2]):
-            raise OSError(f"目录已变化: {directory}")
-        self.directory_stamps[directory] = stamp[:3]
-        with os.scandir(directory) as entries:
-            children = [Path(entry.path) for entry in entries]
-        if directory == self.root:
-            self.root_children = set(children)
-        for path in sorted(children):
-            if any(path.is_relative_to(protected) for protected in self.protected):
-                continue
-            try:
-                self.trees[path] = self._inventory(path)
-            except _UnsafeCleanup as error:
-                stamp = _stamp(path)
-                if (stamp and stat.S_ISDIR(stamp[2]) and stamp[0] == self.root_stamp[0]
-                        and not path.is_mount() and not path.name.startswith(".javsp-")
-                        and not (self.ignored and self.ignored.match(path.name))):
-                    self._snapshot(path)
+    def _protect(self, path):
+        self.protected.add(path)
+        self.protected_parents.update(path.parents)
+
+    def _protected(self, path):
+        return path in self.protected or any(parent in self.protected for parent in path.parents)
+
+    def _overlaps_protected(self, path):
+        return path in self.protected_parents or self._protected(path)
+
+    def _candidates(self):
+        # 确定保护范围后再分组，每个条目只归属一棵最上层候选子树。
+        groups = defaultdict(_Tree)
+        for entries, is_dir in ((self.snapshot.directories, True), (self.snapshot.files, False)):
+            for path, stamp in entries.items():
+                if path == self.root or self._overlaps_protected(path):
+                    continue
+                top = path
+                while top.parent != self.root and top.parent not in self.protected_parents:
+                    top = top.parent
+                tree = groups[top]
+                if is_dir:
+                    tree.directories[path] = stamp
                 else:
-                    self.protected.add(path)
-                    self.warnings.append(f"保留 {path}: {error}")
-                continue
-            except OSError as error:
-                self.protected.add(path)
-                self.warnings.append(f"无法检查，保留 {path}: {error}")
-                continue
-            # 从已完成的清单派生所有子树，避免重复遍历文件系统。
-            tree = self.trees[path]
-            self.directory_stamps.update(tree.directories)
-            for child in tree.directories:
-                if child != path:
-                    self.trees[child] = _Tree(
-                        {file: stamp for file, stamp in tree.files.items() if file.is_relative_to(child)},
-                        {folder: stamp for folder, stamp in tree.directories.items() if folder.is_relative_to(child)},
-                    )
-            for file, stamp in tree.files.items():
-                self.trees.setdefault(file, _Tree({file: stamp}, {}))
+                    tree.files[path] = stamp
+        return groups
 
     def _check_ancestors(self, path, directories=None):
         # 根目录的大小和时间会随文件移动而变化，只比较身份与类型。
@@ -144,56 +128,62 @@ class SourceCleanup:
                 raise _UnsafeCleanup(f"目录位于其他挂载点: {parent}")
             if parent.name.startswith(".javsp-") or (self.ignored and self.ignored.match(parent.name)):
                 raise _UnsafeCleanup(f"目录属于恢复材料或扫描排除目录: {parent}")
-            expected = (directories or {}).get(parent, self.directory_stamps.get(parent))
+            expected = (directories or {}).get(parent, self.snapshot.directories.get(parent))
             if expected is not None and stamp[:3] != expected:
                 raise _UnsafeCleanup(f"源目录在清理前被替换: {parent}")
         return root_stamp
 
-    def _inventory(self, path):
-        if path == self.root:
-            raise _UnsafeCleanup("保留扫描根目录")
-        if path.name.startswith(".javsp-"):
-            raise _UnsafeCleanup("保留恢复材料")
+    def _inventory(self, path, *, snapshot=False):
+        tree = _Tree()
+        if not snapshot:
+            if path == self.root or self._overlaps_protected(path):
+                raise _UnsafeCleanup(f"保留扫描根目录或受保护路径: {path}")
+            self._check_ancestors(path.parent)
         stamp = _stamp(path)
-        root_stamp = self._check_ancestors(path if stamp and stat.S_ISDIR(stamp[2]) else path.parent)
-        if any(_overlaps(path, protected) for protected in self.protected):
-            raise _UnsafeCleanup("目录包含被跳过的文件、输出或恢复材料")
-        files, directories = {}, {}
+        if stamp is None:
+            if snapshot:
+                raise OSError(f"扫描根目录已消失: {path}")
+            return tree
 
-        def visit(directory):
-            stamp = _stamp(directory)
-            if stamp is None or not stat.S_ISDIR(stamp[2]):
-                raise _UnsafeCleanup(f"目录已变化: {directory}")
-            if stamp[0] != root_stamp[0] or directory.is_mount():
-                raise _UnsafeCleanup(f"目录位于其他挂载点: {directory}")
-            if directory.name.startswith(".javsp-") or (self.ignored and self.ignored.match(directory.name)):
-                raise _UnsafeCleanup(f"保留恢复材料或扫描排除目录: {directory}")
-            directories[directory] = stamp[:3]
-            with os.scandir(directory) as entries:
-                for entry in entries:
-                    child = Path(entry.path)
+        def visit(current, identity):
+            if current == self.root:
+                if identity[:3] != self.root_stamp[:3]:
+                    raise OSError(f"扫描根目录已变化: {current}")
+            elif current.name.startswith(".javsp-") or current.name == "recovery.json":
+                raise _UnsafeCleanup(f"保留恢复材料: {current}")
+            elif identity[0] != self.root_stamp[0]:
+                raise _UnsafeCleanup(f"位于其他文件系统: {current}")
+            elif stat.S_ISREG(identity[2]):
+                tree.files[current] = identity
+                return
+            elif not stat.S_ISDIR(identity[2]):
+                raise _UnsafeCleanup(f"保留符号链接或特殊文件: {current}")
+            elif current.is_mount() or (self.ignored and self.ignored.match(current.name)):
+                raise _UnsafeCleanup(f"保留挂载点或扫描排除目录: {current}")
+            if not snapshot and self.snapshot.directories.get(current) != identity[:3]:
+                raise _UnsafeCleanup(f"源目录新增或被替换: {current}")
+            tree.directories[current] = identity[:3]
+            with os.scandir(current) as entries:
+                children = [Path(entry.path) for entry in entries]
+            if current == self.root:
+                self.root_children = set(children)
+            for child in children:
+                # 首次遍历可隔离不可读项，复核时任何异常都要阻止删除。
+                if snapshot and child in self.protected:
+                    continue
+                try:
                     child_stamp = _stamp(child)
                     if child_stamp is None:
                         raise _UnsafeCleanup(f"目录内容已变化: {child}")
-                    if stat.S_ISDIR(child_stamp[2]):
-                        visit(child)
-                    elif stat.S_ISREG(child_stamp[2]) and child_stamp[0] == root_stamp[0]:
-                        if child.name == "recovery.json" or child.name.startswith(".javsp-"):
-                            raise _UnsafeCleanup(f"保留恢复清单: {child}")
-                        files[child] = child_stamp
-                    else:
-                        raise _UnsafeCleanup(f"保留符号链接或特殊文件: {child}")
+                    visit(child, child_stamp)
+                except (OSError, _UnsafeCleanup) as error:
+                    if not snapshot:
+                        raise
+                    self._protect(child)
+                    self.warnings.append(f"保留 {child}: {error}")
 
-        if stamp is None:
-            return _Tree({}, {})
-        if stat.S_ISREG(stamp[2]) and stamp[0] == root_stamp[0]:
-            if path.name == "recovery.json":
-                raise _UnsafeCleanup(f"保留恢复清单: {path}")
-            return _Tree({path: stamp}, {})
-        if not stat.S_ISDIR(stamp[2]):
-            raise _UnsafeCleanup(f"保留符号链接或特殊文件: {path}")
-        visit(path)
-        return _Tree(files, directories)
+        visit(path, stamp)
+        return tree
 
     def _eligible(self, path, original, moved):
         targets = {}
@@ -214,19 +204,25 @@ class SourceCleanup:
             raise _UnsafeCleanup("源目录内容已变化或仍有未转移文件")
         return current, targets
 
-    def _remove(self, path, tree, targets):
+    def _remove(self, selected, moved):
         tx = FileTransaction()
+        targets = {}
         try:
-            for source, stamp in sorted(tree.files.items()):
-                # 每次移动前核对祖先身份，避免目录被替换后沿链接操作。
-                self._check_ancestors(source.parent, tree.directories)
-                target = tx.temp(self.root / "source-cleanup")
-                os.unlink(target)
-                tx.move(FileOperation(str(source), target, stamp))
+            for path, original in selected.items():
+                tree, transferred = self._eligible(path, original, moved)
+                targets.update(transferred)
+                for source, stamp in sorted(tree.files.items()):
+                    # 每次移动前核对祖先身份，避免目录被替换后沿链接操作。
+                    self._check_ancestors(source.parent, tree.directories)
+                    target = tx.temp(self.root / "source-cleanup")
+                    os.unlink(target)
+                    tx.move(FileOperation(str(source), target, stamp))
+            # 全部候选共用一次暂存，删除前统一复核，任何冲突均恢复本轮已暂存的残留。
+            for path, tree in selected.items():
+                remaining = self._inventory(path)
+                if remaining.files or remaining.directories != tree.directories:
+                    raise _UnsafeCleanup(f"暂存后源目录出现新增内容或目录变化: {path}")
             self._check_root_changes(tx.workspaces.values())
-            remaining = self._inventory(path)
-            if remaining.files or remaining.directories != tree.directories:
-                raise _UnsafeCleanup("暂存后源目录出现新增内容")
             for target, stamp in targets.items():
                 tx.check(target, stamp)
             for entry in tx.entries:
@@ -251,36 +247,36 @@ class SourceCleanup:
         if warnings:
             tx.preserve(OSError("暂存目录清理失败"), warnings)
             return
-        for directory in sorted(tree.directories, key=lambda item: len(item.parts), reverse=True):
-            try:
-                self._check_ancestors(directory, tree.directories)
-                os.rmdir(directory)
-            except (OSError, _UnsafeCleanup) as error:
-                self.warnings.append(f"删除空源目录失败，保留 {directory}: {error}")
-        if not path.exists():
-            logger.info("已清理源目录残留: %s", path)
+        for path, tree in selected.items():
+            for directory in sorted(tree.directories, key=lambda item: len(item.parts), reverse=True):
+                try:
+                    self._check_ancestors(directory, tree.directories)
+                    os.rmdir(directory)
+                except (OSError, _UnsafeCleanup) as error:
+                    self.warnings.append(f"删除空源目录失败，保留 {directory}: {error}")
+            if not path.exists():
+                logger.info("已清理源目录残留: %s", path)
 
     def _prepare(self, batch):
         self._check_ancestors(self.root)
         moved = {}
         for job in batch.jobs:
             if job.success:
-                moved.update((Path(os.path.abspath(source)), Path(os.path.abspath(target)))
-                             for source, target in job.output.moved_files)
-                self.protected.update(Path(os.path.abspath(file)) for file in job.output.skipped_files)
-                self.protected.add(Path(os.path.abspath(job.output.movie.save_dir)))
-                self.protected.update(Path(os.path.abspath(file)) for file in job.output.artifacts)
-                self.protected.update(Path(os.path.abspath(target)) for _, target in job.output.moved_files)
+                for file in (*job.output.skipped_files, *job.output.artifacts, job.output.movie.save_dir):
+                    self._protect(Path(os.path.abspath(file)))
+                for source, target in job.output.moved_files:
+                    destination = Path(os.path.abspath(target))
+                    moved[Path(os.path.abspath(source))] = destination
+                    self._protect(destination)
         for source in self.source_files - moved.keys():
-            self.protected.add(source.parent)
+            self._protect(source.parent)
             self.warnings.append(f"保留失败或缺少成功转移记录的影片目录: {source.parent}")
         self._check_root_changes()
 
-        files = {file: stamp for tree in self.trees.values() for file, stamp in tree.files.items()}
-        for file, stamp in files.items():
+        for file, stamp in self.snapshot.files.items():
             if file not in moved and self._valid_video(file, stamp):
                 if file.parent not in self.protected:
-                    self.protected.add(file.parent)
+                    self._protect(file.parent)
                     self.warnings.append(f"保留有效未处理影片及配套目录: {file.parent}")
         return moved
 
@@ -291,7 +287,7 @@ class SourceCleanup:
             for entry in entries:
                 path = Path(entry.path)
                 if (path not in self.root_children and path not in workspaces
-                        and not any(_overlaps(path, protected) for protected in self.protected)):
+                        and not self._overlaps_protected(path)):
                     raise _UnsafeCleanup(f"扫描根目录出现新增内容，跳过清理: {path}")
 
     def run(self, batch):
@@ -303,33 +299,20 @@ class SourceCleanup:
             return
 
         # 先核对所有候选，选取互不重叠的最上层合格目录，避免父子清理互相改变快照。
-        selected = []
+        selected = {}
         try:
             moved = self._prepare(batch)
-            for path, original in sorted(self.trees.items(), key=lambda item: len(item[0].parts)):
-                if any(path.is_relative_to(parent) for parent in selected):
-                    continue
-                if any(path.is_relative_to(protected) for protected in self.protected):
+            for path, original in self._candidates().items():
+                if self._protected(path):
                     continue
                 try:
                     self._eligible(path, original, moved)
-                    selected.append(path)
-                except _UnsafeCleanup as error:
-                    self.warnings.append(f"保留 {path}: {error}")
-                    if not any(_overlaps(path, protected) for protected in self.protected):
-                        self.protected.add(path if original.directories else path.parent)
-                except OSError as error:
-                    self.warnings.append(f"无法复核源目录，保留 {path}: {error}")
-                    self.protected.add(path if original.directories else path.parent)
-            for path in selected:
-                try:
-                    # 清理其他目录或外部操作可能改变状态，暂存前再次核对。
-                    tree, targets = self._eligible(path, self.trees[path], moved)
-                    self._remove(path, tree, targets)
+                    selected[path] = original
                 except (OSError, _UnsafeCleanup) as error:
-                    self.warnings.append(f"清理源目录失败，保留 {path}: {error}")
-                    # 其他路径可能也已变化，停止本轮剩余清理。
-                    break
+                    self.warnings.append(f"保留 {path}: {error}")
+                    self._protect(path if original.directories else path.parent)
+            if selected:
+                self._remove(selected, moved)
         except (OSError, _UnsafeCleanup) as error:
             self.warnings.append(f"跳过源目录清理: {error}")
         except RecoveryError as error:

@@ -7,14 +7,14 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path
 
 import requests
 from tqdm import tqdm
 
+from javsp.concurrency import finish_executor
 from javsp.lib import format_bytes
 
 CHUNK_SIZE = 1024 * 1024
@@ -157,24 +157,57 @@ def _save_response(response, path: Path, expected: int, progress: DownloadProgre
         raise requests.ConnectionError("下载响应提前结束")
 
 
-def _download_part(spec: DownloadSpec, part, options, progress: DownloadProgress) -> None:
+def _download_part(spec: DownloadSpec, part, client, options, progress: DownloadProgress) -> None:
     start, end, path = part
     offset = _part_length(path, end - start + 1)
     if start + offset > end:
         return
-    # requests.Session 不保证跨线程安全，每个分片独立创建连接池。
-    with requests.Session() as client:
-        with client.get(
-            spec.url,
-            headers=_headers(spec, f"bytes={start + offset}-{end}"),
-            stream=True,
-            timeout=(30, 120),
-            **options,
-        ) as response:
-            _check_identity(response, spec)
-            if not _range_matches(response, start + offset, end, spec.size):
-                raise RangeUnsupported(f"分片范围响应无效: {response.status_code} {response.headers.get('Content-Range')}")
-            _save_response(response, path, end - start + 1 - offset, progress, "ab")
+    with client.get(
+        spec.url,
+        headers=_headers(spec, f"bytes={start + offset}-{end}"),
+        stream=True,
+        timeout=(30, 120),
+        **options,
+    ) as response:
+        _check_identity(response, spec)
+        if not _range_matches(response, start + offset, end, spec.size):
+            raise RangeUnsupported(f"分片范围响应无效: {response.status_code} {response.headers.get('Content-Range')}")
+        _save_response(response, path, end - start + 1 - offset, progress, "ab")
+
+
+def _download_parts(spec, segments, options, progress):
+    """每个工作线程用自己的会话连续领取分片，先等在途请求退出再处理回退。"""
+    remaining = iter(segments)
+    dispatch = threading.Lock()
+    stopped = threading.Event()
+
+    def worker():
+        try:
+            with requests.Session() as client:
+                while True:
+                    with dispatch:
+                        if stopped.is_set() or (part := next(remaining, None)) is None:
+                            return
+                    _download_part(spec, part, client, options, progress)
+        except BaseException:
+            stopped.set()
+            raise
+
+    count = min(len(segments), MAX_CONNECTIONS)
+    pool = ThreadPoolExecutor(max_workers=count)
+    futures, errors = [], []
+    try:
+        for _ in range(count):
+            futures.append(pool.submit(worker))
+        for future in futures:
+            try:
+                future.result()
+            except Exception as error:
+                errors.append(error)
+    finally:
+        stopped.set()
+        finish_executor(pool, futures)
+    return errors
 
 
 def _download_single(spec: DownloadSpec, client, options, progress: DownloadProgress) -> None:
@@ -220,23 +253,7 @@ def download_file(
         segments = parts(spec)
         initial = sum(_part_length(part, end - start + 1) for start, end, part in segments)
         with DownloadProgress(spec.size, initial, label, logger) as progress:
-            with ThreadPoolExecutor(max_workers=MAX_CONNECTIONS) as pool:
-                remaining = iter(segments)
-                futures = {
-                    pool.submit(_download_part, spec, part, options, progress)
-                    for part in islice(remaining, MAX_CONNECTIONS)
-                }
-                errors = []
-                while futures:
-                    completed, futures = wait(futures, return_when=FIRST_COMPLETED)
-                    for future in completed:
-                        try:
-                            future.result()
-                        except Exception as error:
-                            errors.append(error)
-                    if not errors:
-                        for part in islice(remaining, MAX_CONNECTIONS - len(futures)):
-                            futures.add(pool.submit(_download_part, spec, part, options, progress))
+            errors = _download_parts(spec, segments, options, progress) if initial < spec.size else []
         if errors:
             changed = next((error for error in errors if isinstance(error, ObjectChanged)), None)
             if changed is not None:

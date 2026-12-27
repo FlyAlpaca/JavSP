@@ -10,16 +10,7 @@ from javsp.scan.file import replace_illegal_chars
 logger = logging.getLogger(__name__)
 
 
-def _filesystem_limits(path: Path):
-    parent = path.parent
-    while parent != parent.parent:
-        try:
-            if parent.is_dir():
-                break
-        except OSError:
-            # 规划中的名称可能已经超限；向上寻找可查询的现有目录。
-            pass
-        parent = parent.parent
+def _read_limits(parent: Path):
     limits = []
     for name, default in (("PC_NAME_MAX", 255), ("PC_PATH_MAX", None)):
         try:
@@ -30,9 +21,30 @@ def _filesystem_limits(path: Path):
     return limits
 
 
-def _path_violations(path, cfg, *, components_only=False):
+def _filesystem_limits(path: Path, cache):
+    """每次规划独立缓存；新路径逐级检查，以免跳过中间的挂载点。"""
+    parent = path.parent
+    missing = []
+    while parent not in cache and parent != parent.parent:
+        try:
+            if parent.is_dir():
+                break
+        except OSError:
+            # 规划中的名称可能已经超限；向上寻找可查询的现有目录。
+            pass
+        missing.append(parent)
+        parent = parent.parent
+    if parent not in cache:
+        cache[parent] = _read_limits(parent)
+    limits = cache[parent]
+    for directory in missing:
+        cache[directory] = limits
+    return limits
+
+
+def _path_violations(path, cfg, cache, *, components_only=False):
     path = Path(os.path.abspath(path))
-    name_max, path_max = _filesystem_limits(path)
+    name_max, path_max = _filesystem_limits(path, cache)
     violations = []
     for part in path.parts[1:]:
         length = len(os.fsencode(part)) if os.name != "nt" else len(part.encode("utf-16-le")) // 2
@@ -44,15 +56,19 @@ def _path_violations(path, cfg, *, components_only=False):
         maximum = cfg.summarizer.path.length_maximum
         if length > maximum:
             violations.append((length - maximum, f"完整路径超过配置长度限制 {maximum}: {path}"))
-        if path_max is not None and len(os.fsencode(text)) >= path_max:
-            violations.append((len(os.fsencode(text)) - path_max + 1, f"完整路径超过文件系统限制 {path_max - 1}: {path}"))
+        if path_max is not None and (size := len(os.fsencode(text))) >= path_max:
+            violations.append((size - path_max + 1, f"完整路径超过文件系统限制 {path_max - 1}: {path}"))
     return violations
 
 
 def validate_output_paths(paths, cfg):
     """写入前检查全部目标；配置字符计数不能绕过文件系统的名称限制。"""
+    _validate_paths(paths, cfg, {})
+
+
+def _validate_paths(paths, cfg, cache):
     for path in paths:
-        violations = _path_violations(path, cfg)
+        violations = _path_violations(path, cfg, cache)
         if violations:
             raise ValueError(f"无法生成符合长度限制的输出路径，请缩短输出目录或命名模板；{violations[0][1]}")
 
@@ -73,6 +89,7 @@ def generate_names(movie: Movie, cfg, *, base_dir=None):
     original = values.copy()
     values = {key: value.replace("\n", "") for key, value in values.items()}
     values["num"] += movie.attr_str
+    limits = {}
 
     def render():
         if cfg.summarizer.move_files:
@@ -106,13 +123,12 @@ def generate_names(movie: Movie, cfg, *, base_dir=None):
 
     def overflow(*, components_only=False):
         _, paths = render()
-        return sum(amount for path in paths for amount, _ in _path_violations(path, cfg, components_only=components_only))
+        return sum(amount for path in paths for amount, _ in _path_violations(path, cfg, limits, components_only=components_only))
 
-    def shorten(field, *, components_only=False):
+    def shorten(field, before, *, components_only=False):
         text = values[field]
         if len(text) <= 1:
             return
-        before = overflow(components_only=components_only)
 
         def prefix(length):
             shortened = text[:length].rstrip()
@@ -138,14 +154,14 @@ def generate_names(movie: Movie, cfg, *, base_dir=None):
             values[field] = text[:low].rsplit(",", 1)[0] + ",…"
 
     # 先解决独立超长的目录/文件名，避免为长演员目录白白删掉标题。
-    for field in ("actress", "title", "rawtitle"):
-        if overflow(components_only=True):
-            shorten(field, components_only=True)
-    for field in ("title", "rawtitle", "actress"):
-        if overflow():
-            shorten(field)
+    for components_only, fields in ((True, ("actress", "title", "rawtitle")), (False, ("title", "rawtitle", "actress"))):
+        for field in fields:
+            before = overflow(components_only=components_only)
+            if not before:
+                break
+            shorten(field, before, components_only=components_only)
     names, paths = render()
-    validate_output_paths(paths, cfg)
+    _validate_paths(paths, cfg, limits)
     for key, value in names.items():
         setattr(movie, key, value)
     for field, label in (("title", "标题"), ("rawtitle", "原始标题"), ("actress", "演员路径字段")):

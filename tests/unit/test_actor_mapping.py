@@ -1,6 +1,7 @@
 """演员名称格式、别名开关与 GitHub 缓存更新。"""
 
 import json
+from unittest.mock import patch
 
 import pytest
 import requests
@@ -585,6 +586,23 @@ def test_mapping_parallel_download_and_conditional_cache(tmp_path, mapping_serve
     assert path.stat().st_mtime_ns == before
     assert mapping_server["heads"] == ['"test-v1"']
     assert mapping_server["ranges"] == ranges
+
+
+def test_ranged_mapping_builds_index_once_per_distinct_content(tmp_path, mapping_server):
+    path = tmp_path / "actor-mapping.xml"
+    with patch.object(ActorMapping, "from_xml", wraps=ActorMapping.from_xml) as parse:
+        updated = prepare_actor_mapping(path)
+        assert updated.resolve("和香なつき") == "和香なつき（和香夏月）"
+        assert parse.call_count == 1
+
+        # ETag 变化但正文相同，更新版本信息并复用本次已经校验的索引。
+        parse.reset_mock()
+        mapping_server.update(etag='"test-v2"')
+        mapping_server["ranges"].clear()
+        assert prepare_actor_mapping(path).row_count == 4
+        assert "bytes=128-255" in mapping_server["ranges"]
+        assert parse.call_count == 1
+        assert json.loads(path.with_suffix(".json").read_text())["etag"] == '"test-v2"'
 
 
 def test_mapping_server_ignores_conditional_head_but_matching_etag_skips_get(tmp_path, mapping_server):

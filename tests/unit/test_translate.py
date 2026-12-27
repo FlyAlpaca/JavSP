@@ -197,6 +197,50 @@ def test_segment_connections_receive_proxy(tmp_path, small_model, model_server, 
     assert all(item == {"http": "http://proxy:7890", "https": "http://proxy:7890"} for item in seen)
 
 
+@pytest.mark.parametrize("outcome", ["ok", "fallback", "failure", "cancel"])
+def test_segment_sessions_are_reused_per_worker_and_closed(tmp_path, small_model, model_server, monkeypatch, outcome):
+    spec, content = small_model
+    model_server.bad_range = outcome == "fallback"
+    model_server.fail_once = outcome == "failure"
+    sessions = []
+
+    class WorkerSession(requests.Session):
+        def __init__(self):
+            super().__init__()
+            self.owner = threading.current_thread()
+            self.calls = self.closes = 0
+            sessions.append(self)
+
+        def get(self, *args, **kwargs):
+            assert threading.current_thread() is self.owner
+            assert not self.closes
+            self.calls += 1
+            if outcome == "cancel":
+                raise KeyboardInterrupt
+            return super().get(*args, **kwargs)
+
+        def close(self):
+            self.closes += 1
+            super().close()
+
+    cfg = Translator(model_dir=tmp_path)
+    with requests.Session() as caller:
+        monkeypatch.setattr(requests, "Session", WorkerSession)
+        if outcome in ("ok", "fallback"):
+            assert ensure_model(cfg, caller).read_bytes() == content
+        else:
+            with pytest.raises(KeyboardInterrupt if outcome == "cancel" else TranslateError):
+                ensure_model(cfg, caller)
+            assert not (tmp_path / spec.filename).exists()
+
+    assert 0 < len(sessions) <= 4
+    assert all(session.closes == 1 for session in sessions)
+    if outcome == "ok":
+        assert any(session.calls > 1 for session in sessions)
+    if outcome == "fallback":
+        assert model_server.requests[-1] is None
+
+
 def test_failed_download_preserves_existing_file(tmp_path, small_model):
     spec, _ = small_model
     path = tmp_path / spec.filename

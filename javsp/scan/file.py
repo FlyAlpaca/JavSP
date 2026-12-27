@@ -4,6 +4,7 @@ import ctypes
 import logging
 import os
 import re
+from itertools import chain
 from sys import platform
 
 __all__ = [
@@ -24,11 +25,15 @@ from javsp.workflow.models import ScanResult
 logger = logging.getLogger(__name__)
 
 
+_DISC_PREFIX = re.compile(r"^(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]|$)", re.I)
+
+
 def _video_identity(path: str, cfg) -> tuple[str, bool]:
     """返回影片标识与是否依靠父目录识别，大小分片使用相同规则。"""
     folder, name = os.path.split(path)
     # CD01 既可能被解析成 CD-01，也可能只是分片名。有明确父目录番号时以后者处理。
-    if re.fullmatch(r"cd\s*\d+", os.path.splitext(name)[0].strip(), re.I):
+    stem = os.path.splitext(name)[0].strip()
+    if re.fullmatch(r"(?:cd|disc|disk|part)\s*\d+(?:[ ._-]+(?:\d{3,4}p|[248]k))?", stem, re.I):
         parent_id = get_id(os.path.basename(folder), cfg)
         if parent_id:
             return parent_id, True
@@ -45,7 +50,7 @@ def _possible_parent_slice(path: str, siblings: list[str]) -> bool:
     for video in siblings:
         if os.path.dirname(video) != folder:
             continue
-        if re.fullmatch(r"(?:(?:cd|disc|disk|part)[ ._-]*)?(?:[a-z]|\d+)", stem):
+        if _DISC_PREFIX.match(stem) or re.fullmatch(r"(?:(?:cd|disc|disk|part)[ ._-]*)?(?:[a-z]|\d+)", stem):
             return True
         other = os.path.splitext(os.path.basename(video))[0].strip().lower()
         offset = len(os.path.commonprefix((stem, other)))
@@ -69,27 +74,22 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
     skip_nfo = cfg.scanner.skip_nfo_dir
 
     def scan_error(error):
+        logger.debug("无法访问文件夹，终止扫描: %s", error)
         raise error
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=scan_error):
+        # 直接复用本次遍历的目录条目。根目录即使已有 NFO 也照常扫描。
+        if skip_nfo and dirpath != root and any(name.lower().endswith(".nfo") for name in chain(filenames, dirnames)):
+            dirnames.clear()
+            result.skipped.append(dirpath)
+            logger.debug("跳过已有NFO的文件夹: %s", dirpath)
+            continue
+
         filtered_dirs = []
         for name in dirnames:
             if ignore_folder_name_pattern and ignore_folder_name_pattern.match(name):
                 result.skipped.append(os.path.join(dirpath, name))
                 continue
-
-            if skip_nfo:
-                target_path = os.path.join(dirpath, name)
-                try:
-                    has_nfo = any(f.lower().endswith(".nfo") for f in os.listdir(target_path))
-                except OSError as e:
-                    logger.debug(f"无法访问文件夹，终止扫描: {target_path} ({e})")
-                    raise
-
-                if has_nfo:
-                    result.skipped.append(target_path)
-                    logger.debug(f"跳过已有NFO的文件夹: {name}")
-                    continue
 
             filtered_dirs.append(name)
 
