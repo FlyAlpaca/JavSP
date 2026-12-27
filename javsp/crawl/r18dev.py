@@ -187,8 +187,6 @@ def _check_columns(db):
         present = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         if not names.issubset(present):
             raise ValueError(f"R18.dev 转储表 {table} 缺少所需字段: {', '.join(sorted(names - present))}")
-    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_cid_prefix'").fetchone():
-        db.execute("SELECT series, prefix FROM video_cid_prefix LIMIT 0")
 
 
 def _valid(path):
@@ -202,6 +200,8 @@ def _valid(path):
             if not TABLES.issubset(tables) or "dump_meta" not in tables:
                 return False
             _check_columns(db)
+            if "video_cid_prefix" in tables:
+                db.execute("SELECT series, prefix FROM video_cid_prefix LIMIT 0")
             return (
                 db.execute("SELECT 1 FROM derived_video LIMIT 1").fetchone() is not None
                 and db.execute("SELECT source_url FROM dump_meta").fetchone() is not None
@@ -213,8 +213,7 @@ def _valid(path):
 
 def _import_dump(stream, path, source: DumpObject):
     """只识别 pg_dump 的 COPY 数据块，不执行转储中的 SQL。"""
-    db = sqlite3.connect(path)
-    try:
+    with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA journal_mode=OFF")
         db.execute("PRAGMA synchronous=OFF")
         db.execute(
@@ -263,7 +262,7 @@ def _import_dump(stream, path, source: DumpObject):
         if current is not None or seen != TABLES:
             raise ValueError("R18.dev 转储不完整或表结构已变化")
         _check_columns(db)
-        if db.execute("SELECT COUNT(*) FROM derived_video").fetchone()[0] == 0:
+        if db.execute("SELECT 1 FROM derived_video LIMIT 1").fetchone() is None:
             raise ValueError("R18.dev 转储没有影片数据")
         db.execute("CREATE INDEX video_dvd ON derived_video (UPPER(REPLACE(REPLACE(dvd_id, '-', ''), ' ', '')))")
         db.execute("CREATE INDEX video_cid ON derived_video (content_id)")
@@ -278,14 +277,12 @@ def _import_dump(stream, path, source: DumpObject):
             (source.url, source.dump_date.isoformat(), source.etag, source.size, datetime.now(UTC).isoformat()),
         )
         db.commit()
-    finally:
-        db.close()
 
 
 def _ensure_entity_indexes(path):
     """为旧库补建实体索引和 CID 前缀表；失败时仍保留可用旧库。"""
     try:
-        with sqlite3.connect(path) as db:
+        with closing(sqlite3.connect(path)) as db, db:
             present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='index'")}
             missing = [table for table in ENTITY_TABLES if f"{table}_id" not in present]
             prefixes_present = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_cid_prefix'").fetchone()

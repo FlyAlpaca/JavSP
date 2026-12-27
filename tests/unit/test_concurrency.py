@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from PIL import Image
 
-from javsp.concurrency import BatchResources
+from javsp.concurrency import BatchResources, finish_executor
 from javsp.config import Cfg, Concurrency, load_config
 from javsp.publish import media
 from javsp.translate import LocalTranslator
@@ -175,3 +175,27 @@ def test_repeated_cancellation_still_drains_shared_tasks(monkeypatch):
         finally:
             release.set()
         assert future.done() and finished.is_set() and calls[:2] == [False, False]
+
+
+def test_interrupted_shutdown_cancels_queue_before_waiting_for_writer(monkeypatch):
+    started, release = threading.Event(), threading.Event()
+
+    def writer():
+        started.set()
+        return release.wait(3)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        running = pool.submit(writer)
+        assert started.wait(3)
+        queued = pool.submit(lambda: None)
+        queued.add_done_callback(lambda _: release.set())
+        shutdown = pool.shutdown
+
+        def interrupted(*args, **kwargs):
+            monkeypatch.setattr(pool, "shutdown", shutdown)
+            raise KeyboardInterrupt()
+
+        monkeypatch.setattr(pool, "shutdown", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            finish_executor(pool, [running, queued])
+        assert queued.cancelled() and running.done() and running.result()

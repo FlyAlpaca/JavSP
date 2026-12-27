@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import xml.etree.ElementTree as ET
 import zlib
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -235,7 +236,7 @@ def url(date):
 
 
 def expire_database(path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "UPDATE dump_meta SET imported_at = ?",
             ((datetime.now(UTC) - timedelta(days=32)).isoformat(),),
@@ -270,7 +271,7 @@ def test_recent_database_skips_remote_check(tmp_path):
 def test_existing_database_uses_file_time_for_first_monthly_check(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump("旧版")))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("ALTER TABLE dump_meta DROP COLUMN imported_at")
     newer = Session(url("2026-10-13"), dump("新版"))
     assert prepare_database(path, session=newer) == path
@@ -346,7 +347,7 @@ def test_database_lock_failure_reuses_only_valid_cache(tmp_path):
 def test_dvd_id_falls_back_to_unpadded_then_padded_cid(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump()))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.executemany(
             "INSERT INTO derived_video (content_id, dvd_id, title_ja) VALUES (?, ?, ?)",
             [
@@ -363,7 +364,7 @@ def test_dvd_id_falls_back_to_unpadded_then_padded_cid(tmp_path):
     assert snos.cid == "snos00355" and snos.dvdid == "SNOS-355" and snos.title == "只有补零版"
     assert lookup(path, Movie("GUARD-123")) is None
 
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "INSERT INTO derived_video (content_id, dvd_id, title_ja) VALUES (?, ?, ?)",
             ("ipzz-other", "IPZZ-798", "番号匹配版"),
@@ -375,7 +376,7 @@ def test_dvd_id_falls_back_to_unpadded_then_padded_cid(tmp_path):
 def test_dvd_padding_variants_resolve_authoritative_id(tmp_path, avid):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump()))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "INSERT INTO derived_video (content_id, dvd_id, title_ja) VALUES (?, ?, ?)",
             ("ure00013", "URE-013", "三位番号"),
@@ -395,7 +396,7 @@ def test_dvd_multiple_matches_select_smallest_cid_and_preserve_exact_priority(tm
         ("a-variant", "URE-0013", "最小CID版"),
         ("ure13", None, "CID版"),
     ]
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.executemany(
             "INSERT INTO derived_video (content_id, dvd_id, title_ja) VALUES (?, ?, ?)",
             list(reversed(records)) if reverse else records,
@@ -408,7 +409,7 @@ def test_dvd_multiple_matches_select_smallest_cid_and_preserve_exact_priority(tm
 def test_cid_padding_fallback_preserves_priority_and_rejects_conflicts(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump()))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.executemany(
             "INSERT INTO derived_video (content_id, dvd_id, title_ja) VALUES (?, ?, ?)",
             [
@@ -431,7 +432,7 @@ def test_cid_padding_fallback_preserves_priority_and_rejects_conflicts(tmp_path)
 def test_special_ids_do_not_use_generic_padding_fallback(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump()))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(
             "INSERT INTO derived_video (content_id, dvd_id, title_ja) VALUES (?, ?, ?)",
             ("heyzo00001", None, "不能猜测"),
@@ -467,7 +468,7 @@ def test_actor_order_uses_numeric_ordinality_and_stable_ties(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump()))
     rows = [("10", "10"), ("11", None), ("4", "2"), ("3", "02"), ("12", "unknown")]
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         for actor, position in rows:
             db.execute("INSERT INTO derived_actress (id, name_kanji) VALUES (?, ?)", (actor, f"演员{actor}"))
             db.execute("INSERT INTO derived_video_actress VALUES ('abc00123', ?, ?)", (actor, position))
@@ -485,7 +486,7 @@ def test_imported_prefixes_enable_indexed_batch_cid_lookup(tmp_path, monkeypatch
     ]
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump(videos=videos)))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         prefixes = db.execute("SELECT series, prefix FROM video_cid_prefix ORDER BY series, prefix").fetchall()
         assert prefixes == [("fsdss", "h_086"), ("guard", "1"), ("ipx", "118"), ("start", "1")]
     statements = []
@@ -501,7 +502,7 @@ def test_imported_prefixes_enable_indexed_batch_cid_lookup(tmp_path, monkeypatch
     assert lookup(path, Movie("START-538")).cid == "1start00538"
     candidate_queries = [sql for sql in statements if sql.startswith("WITH candidates")]
     assert len(candidate_queries) == 1
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         plan = db.execute("EXPLAIN QUERY PLAN " + candidate_queries[0]).fetchall()
         assert any("USING INDEX video_cid" in row[3] for row in plan)
         assert not any("SCAN v" in row[3] for row in plan)
@@ -517,7 +518,7 @@ def test_legacy_prefix_table_is_built_once_without_download(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     source_url = url("2026-10-06")
     prepare_database(path, session=Session(source_url, dump(videos=[("1start00538", None, "SOD")])))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("DROP TABLE video_cid_prefix")
     assert lookup(path, Movie("ABC-123")).title == "本地标题"
     assert lookup(path, Movie("START-538")) is None
@@ -526,10 +527,10 @@ def test_legacy_prefix_table_is_built_once_without_download(tmp_path):
     assert session.calls == 0
     assert lookup(path, Movie("START-538")).cid == "1start00538"
     # 已有表不在每次启动扫描影片表重建。
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("INSERT INTO video_cid_prefix VALUES ('marker', '1')")
     prepare_database(path, session=session)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("SELECT 1 FROM video_cid_prefix WHERE series = 'marker'").fetchone()
 
 
@@ -537,7 +538,7 @@ def test_failed_prefix_migration_rolls_back_and_preserves_old_lookup(tmp_path, m
     path = tmp_path / "r18dev.sqlite"
     source_url = url("2026-10-06")
     prepare_database(path, session=Session(source_url, dump()))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("DROP TABLE video_cid_prefix")
     build = r18dev._build_cid_prefixes
 
@@ -548,7 +549,7 @@ def test_failed_prefix_migration_rolls_back_and_preserves_old_lookup(tmp_path, m
     monkeypatch.setattr(r18dev, "_build_cid_prefixes", fail)
     assert prepare_database(path, session=Session(source_url, b"not a dump")) == path
     assert lookup(path, Movie("ABC-123")).cid == "abc00123"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name = 'video_cid_prefix'").fetchone() is None
 
 
@@ -570,7 +571,7 @@ def test_same_date_etag_change_and_no_downgrade(tmp_path, wasabi_server):
     first = Session(source_url, dump("初版"))
     prepare_database(path, session=first)
     expire_database(path)
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("SELECT dump_date, etag, size FROM dump_meta").fetchone()[0] == "2026-10-06"
     unchanged = Session(source_url, dump("初版"))
     before = len(wasabi_server.requests)
@@ -591,7 +592,7 @@ def test_legacy_database_reimports_same_date_once(tmp_path):
     path = tmp_path / "r18dev.sqlite"
     source_url = url("2026-10-06")
     prepare_database(path, session=Session(source_url, dump("旧版")))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute("ALTER TABLE dump_meta RENAME TO old_dump_meta")
         db.execute("CREATE TABLE dump_meta (source_url TEXT NOT NULL)")
         db.execute("INSERT INTO dump_meta SELECT source_url FROM old_dump_meta")
@@ -600,7 +601,7 @@ def test_legacy_database_reimports_same_date_once(tmp_path):
     prepare_database(path, session=upgraded)
     assert upgraded.calls > 1
     assert lookup(path, Movie("ABC-123")).title == "同日新内容"
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         assert db.execute("SELECT dump_date, etag, size FROM dump_meta").fetchone()[0] == "2026-10-06"
 
 
@@ -672,7 +673,7 @@ def test_existing_database_gets_indexed_entity_lookups(tmp_path):
     path = tmp_path / "config/r18dev.sqlite"
     source_url = url("2026-10-06")
     prepare_database(path, session=Session(source_url, dump()))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         for table in (
             "derived_actress",
             "derived_category",
@@ -686,7 +687,7 @@ def test_existing_database_gets_indexed_entity_lookups(tmp_path):
         assert any("SCAN derived_maker" in row[3] for row in plan)
 
     prepare_database(path, session=Session(source_url, b"not a dump"))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         plan = db.execute("EXPLAIN QUERY PLAN SELECT name_ja FROM derived_maker WHERE id = ?", ("1",)).fetchall()
         assert any("USING INDEX derived_maker_id" in row[3] for row in plan)
         plan = db.execute(
@@ -784,7 +785,7 @@ def test_query_error_and_missing_runtime_are_failures(tmp_path):
 def test_missing_lookup_column_disables_cache_until_repaired(tmp_path, wasabi_server, table, column):
     path = tmp_path / "r18dev.sqlite"
     prepare_database(path, session=Session(url("2026-10-06"), dump("旧版")))
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         db.execute(f"ALTER TABLE {table} RENAME COLUMN {column} TO missing")
     before = path.read_bytes()
     remote = Session(url("2026-10-13"), dump("修复版"))
@@ -802,7 +803,7 @@ def test_lock_failure_rejects_cached_database_with_missing_lookup_column(tmp_pat
     (tmp_path / ".javsp-r18dev.sqlite.lock").mkdir()
     source = tmp_path / "previous.sqlite"
     prepare_database(source, session=Session(url("2026-10-06"), dump()))
-    with sqlite3.connect(source) as db:
+    with closing(sqlite3.connect(source)) as db, db:
         db.execute("ALTER TABLE derived_video DROP COLUMN title_ja")
     source.replace(path)
     remote = Session(url("2026-10-13"), dump())

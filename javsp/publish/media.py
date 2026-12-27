@@ -17,7 +17,7 @@ from javsp.cropper import get_cropper
 from javsp.datatype import Movie
 from javsp.lib import resource_path
 from javsp.network import download
-from javsp.publish.image import LabelPosition, add_label_to_poster, get_pic_size, valid_pic
+from javsp.publish.image import LabelPosition, add_label_to_poster, checked_pic_size
 from javsp.scan.file import get_fmt_size
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,8 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
                             resources.check()
                         if stopped.is_set():
                             return None
-                        if not valid_pic(temp_path):
+                        size = checked_pic_size(temp_path)
+                        if size is None:
                             failed_reasons.append(f"{label} {url}: 图片无效或已损坏")
                             return None
                         if "dmm.co.jp/" in url:
@@ -100,7 +101,7 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
                         detail = ""
                         if highres:
                             filesize = get_fmt_size(temp_path)
-                            width, height = get_pic_size(temp_path)
+                            width, height = size
                             elapsed = time.strftime("%M:%S", time.gmtime(info["elapsed"]))
                             speed = get_fmt_size(info["rate"]) + "/s"
                             detail = f"{width}x{height}, {filesize} [{elapsed}, {speed}]"
@@ -111,15 +112,12 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
                             os.replace(temp_path, pic_path)
                             stopped.set()
                         return url, pic_path, detail
-                    except requests.exceptions.HTTPError as e:
+                    except Exception as e:
                         # 高清地址可能由规则猜测生成，HTTP错误不再重试。
-                        if highres:
+                        if highres and isinstance(e, requests.HTTPError):
                             status = e.response.status_code if e.response is not None else "?"
                             failed_reasons.append(f"{label} {url}: HTTP {status}")
                             return None
-                        if attempt == attempts - 1:
-                            failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e} (尝试{attempts}次)")
-                    except Exception as e:
                         if attempt == attempts - 1:
                             failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e} (尝试{attempts}次)")
                 return None
@@ -205,13 +203,14 @@ def download_extra_fanarts(movie: Movie, scrape_interval: float, tqdm_bar=None, 
             info = download(url, temp_path, network=cfg.network)
             if resources:
                 resources.check()
-            if not valid_pic(temp_path):
+            size = checked_pic_size(temp_path)
+            if size is None:
                 warning = f"下载剧照{idx}失败: {url}: 图片无效或已损坏"
                 warnings.append(warning)
                 logger.debug("[%s] %s", identity, warning)
                 return
             filesize = get_fmt_size(temp_path)
-            width, height = get_pic_size(temp_path)
+            width, height = size
             elapsed = time.strftime("%M:%S", time.gmtime(info["elapsed"]))
             speed = get_fmt_size(info["rate"]) + "/s"
             pic_path = get_pic_path(os.path.join(destination_dir, str(idx)), temp_path)

@@ -242,7 +242,6 @@ class ActorMapping:
 
 
 def _atomic_write(path: Path, content: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".actor-mapping-", delete=False) as stream:
@@ -300,7 +299,6 @@ def _mapping_content(path, session, headers, options):
                 return None, None
             response.raise_for_status()
             return _read_mapping_response(response), response.headers.get("ETag")
-    path.parent.mkdir(parents=True, exist_ok=True)
     identity = hashlib.sha256(f"{MAPPING_URL}\0{size}\0{new_etag}\0{MAPPING_PART_SIZE}".encode()).hexdigest()[:24]
     prefix = path.parent / f".{path.name}-download-{identity}"
     # 只清理本缓存的旧版本分片，不触及其他运行资源。

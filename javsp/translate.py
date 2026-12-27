@@ -15,7 +15,7 @@ import requests
 from javsp.cache_lock import CacheLockError, cache_lock
 from javsp.config import Translator
 from javsp.datatype import MovieInfo
-from javsp.download import DownloadError, DownloadSpec, clear_parts, download_file, parts
+from javsp.download import DownloadError, DownloadSpec, clear_parts, download_file
 from javsp.model_logging import ModelLogReader
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,9 @@ class ModelSpec:
     def url(self) -> str:
         return f"https://huggingface.co/{self.repository}/resolve/{self.revision}/{self.filename}"
 
+    def download_spec(self, model_dir: Path) -> DownloadSpec:
+        return DownloadSpec(self.url, self.size, model_dir / f".{self.filename}.{self.sha256}")
+
 
 MODELS = {
     "hy_mt2_7b_q4_k_m": ModelSpec(
@@ -61,16 +64,8 @@ MODELS = {
 def _valid_model(path: Path, spec: ModelSpec) -> bool:
     if not path.is_file() or path.stat().st_size != spec.size:
         return False
-    digest = hashlib.sha256()
     with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(4 * 1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest() == spec.sha256
-
-
-def _parts(spec: ModelSpec, model_dir: Path) -> list[tuple[int, int, Path]]:
-    download = DownloadSpec(spec.url, spec.size, model_dir / f".{spec.filename}.{spec.sha256}")
-    return parts(download)
+        return hashlib.file_digest(file, "sha256").hexdigest() == spec.sha256
 
 
 def ensure_model(cfg: Translator, session=None, *, proxy=None) -> Path:
@@ -98,7 +93,7 @@ def _ensure_model(cfg, path, spec, session, proxy):
     client = session or requests.Session()
     request_options = {"proxies": {"http": str(proxy), "https": str(proxy)}} if proxy is not None else {}
     temporary = None
-    download = DownloadSpec(spec.url, spec.size, path.parent / f".{spec.filename}.{spec.sha256}")
+    download = spec.download_spec(path.parent)
     try:
         temporary = download_file(download, client=client, options=request_options, label="下载翻译模型", logger=logger)
         if not _valid_model(temporary, spec):

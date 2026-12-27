@@ -5,20 +5,23 @@ from enum import Enum
 
 from PIL import Image, ImageOps
 
-__all__ = ["valid_pic", "get_pic_size", "add_label_to_poster", "LabelPosition"]
+__all__ = ["valid_pic", "get_pic_size", "checked_pic_size", "add_label_to_poster", "LabelPosition"]
 
 logger = logging.getLogger(__name__)
 
 
 def valid_pic(pic_path):
     """检查图片文件是否完整"""
+    return checked_pic_size(pic_path) is not None
+
+
+def checked_pic_size(pic_path) -> tuple[int, int] | None:
+    """一次解码完成图片校验和尺寸读取。"""
     try:
-        img = ImageOps.exif_transpose(Image.open(pic_path))
-        img.load()
-        return True
+        return get_pic_size(pic_path)
     except Exception as e:
         logger.debug(e, exc_info=True)
-        return False
+        return None
 
 
 # 位置枚举
@@ -50,5 +53,6 @@ def add_label_to_poster(poster: Image.Image, mark_pic_file: Image.Image, pos: La
 
 def get_pic_size(pic_path):
     """获取图片文件的分辨率"""
-    pic = ImageOps.exif_transpose(Image.open(pic_path))
-    return pic.size
+    with Image.open(pic_path) as image:
+        ImageOps.exif_transpose(image, in_place=True)
+        return image.size

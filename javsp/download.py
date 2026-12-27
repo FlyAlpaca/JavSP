@@ -1,8 +1,10 @@
 """带对象身份约束的分片下载与断点续传。"""
 
 import logging
+import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import threading
@@ -61,10 +63,18 @@ def clear_parts(spec: DownloadSpec) -> None:
     Path(f"{spec.prefix}.single.part").unlink(missing_ok=True)
 
 
+def _part_stat(path: Path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise DownloadError(f"下载临时文件不能是链接或特殊文件: {path}")
+    return info
+
+
 def _part_length(path: Path, maximum: int) -> int:
-    if not path.exists():
+    try:
+        length = _part_stat(path).st_size
+    except FileNotFoundError:
         return 0
-    length = path.stat().st_size
     if length > maximum:
         path.unlink()
         return 0
@@ -149,9 +159,15 @@ class DownloadProgress:
         self.close()
 
 
-def _save_response(response, path: Path, expected: int, progress: DownloadProgress, mode: str) -> None:
+def _save_response(response, path: Path, expected: int, progress: DownloadProgress, offset: int = 0) -> None:
     remaining = expected
-    with path.open(mode) as file:
+    # 从请求发出到响应返回期间路径可能变化。先核对打开的文件，再截断或续写。
+    with path.open("ab") as file:
+        info = _part_stat(path)
+        if not os.path.samestat(info, os.fstat(file.fileno())) or (offset and info.st_size != offset):
+            raise DownloadError(f"下载临时文件已变化: {path}")
+        if not offset:
+            file.truncate(0)
         for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
             if chunk:
                 if len(chunk) > remaining:
@@ -177,7 +193,7 @@ def _download_part(spec: DownloadSpec, part, client, options, progress: Download
     ) as response:
         if not _check_range(response, spec, start + offset, end):
             raise RangeUnsupported(f"分片范围响应无效: {response.status_code} {response.headers.get('Content-Range')}")
-        _save_response(response, path, end - start + 1 - offset, progress, "ab")
+        _save_response(response, path, end - start + 1 - offset, progress, offset)
 
 
 def _download_parts(spec, segments, options, progress):
@@ -228,15 +244,15 @@ def _download_single(spec: DownloadSpec, client, options, progress: DownloadProg
             progress.logger.warning("续传范围响应无效（HTTP %s），重新下载完整文件", response.status_code)
             if response.status_code == 200:
                 progress.update(-offset)
-                _save_response(response, path, spec.size, progress, "wb")
+                _save_response(response, path, spec.size, progress)
                 return
             response.close()
             with client.get(spec.url, headers=_headers(spec), stream=True, timeout=(30, 120), **options) as fresh:
                 _check_identity(fresh, spec)
                 progress.update(-offset)
-                _save_response(fresh, path, spec.size, progress, "wb")
+                _save_response(fresh, path, spec.size, progress)
             return
-        _save_response(response, path, spec.size - offset, progress, "ab" if offset else "wb")
+        _save_response(response, path, spec.size - offset, progress, offset)
 
 
 def download_file(
@@ -256,9 +272,7 @@ def download_file(
         if probe.status_code in (206, 416) and not ranged:
             logger.warning("范围探测响应无效（HTTP %s），回退单连接", probe.status_code)
     single = Path(f"{spec.prefix}.single.part")
-    if single.is_symlink():
-        raise DownloadError("单连接下载临时文件不能是符号链接")
-    initial_single = _part_length(single, spec.size) if single.is_file() else 0
+    initial_single = _part_length(single, spec.size)
     if initial_single:
         # 上次回退下载尚未完成，优先续传，避免与旧分片、组装文件同时占用空间。
         ranged = False

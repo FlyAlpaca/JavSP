@@ -18,7 +18,7 @@ import requests
 from javsp.cache_lock import cache_lock
 from javsp.config import Translator, load_config
 from javsp.datatype import MovieInfo
-from javsp.download import DownloadProgress, DownloadSpec, ObjectChanged, download_file, parts
+from javsp.download import DownloadError, DownloadProgress, DownloadSpec, ObjectChanged, download_file, parts
 from javsp.translate import (
     MODELS,
     LocalTranslator,
@@ -308,11 +308,47 @@ def test_checksum_failure_preserves_existing_cache(tmp_path, small_model, model_
     assert not list(tmp_path.glob("*.part*"))
 
 
-def test_oversized_segment_is_discarded(tmp_path, small_model, model_server):
-    from javsp.translate import _parts
-
+@pytest.mark.parametrize("suffix", [".part-v2-0", ".single.part"])
+@pytest.mark.parametrize("kind", ["symlink", "hardlink"])
+def test_resume_never_appends_to_linked_files(tmp_path, small_model, model_server, suffix, kind):
     spec, content = small_model
-    start, end, part = _parts(spec, tmp_path)[0]
+    original = tmp_path / "other"
+    original.write_bytes(content[:32])
+    part = Path(f"{spec.download_spec(tmp_path).prefix}{suffix}")
+    if kind == "symlink":
+        part.symlink_to(original)
+    else:
+        part.hardlink_to(original)
+    with pytest.raises(TranslateError, match="链接"):
+        ensure_model(Translator(model_dir=tmp_path))
+    assert original.read_bytes() == content[:32]
+    assert part.samefile(original) and not (tmp_path / spec.filename).exists()
+
+
+def test_full_response_cannot_truncate_link_created_during_request(tmp_path):
+    original = tmp_path / "original"
+    original.write_bytes(b"keep")
+    part = tmp_path / "object.single.part"
+    spec = DownloadSpec("https://example.test/file", 5, tmp_path / "object")
+    response = MagicMock(status_code=200, headers={})
+    response.__enter__.return_value = response
+    response.iter_content.return_value = [b"fresh"]
+    client = MagicMock()
+
+    def request(*args, **kwargs):
+        if client.get.call_count == 2:
+            part.hardlink_to(original)
+        return response
+
+    client.get.side_effect = request
+    with pytest.raises(DownloadError, match="链接"):
+        download_file(spec, client=client, options={}, label="测试", logger=logging.getLogger(__name__))
+    assert original.read_bytes() == b"keep"
+
+
+def test_oversized_segment_is_discarded(tmp_path, small_model, model_server):
+    spec, content = small_model
+    start, end, part = parts(spec.download_spec(tmp_path))[0]
     part.write_bytes(b"X" * (end - start + 2))
     assert ensure_model(Translator(model_dir=tmp_path)).read_bytes() == content
     assert f"bytes={start}-{end}" in model_server.requests
