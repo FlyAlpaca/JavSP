@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import sys
 from argparse import ArgumentParser, RawTextHelpFormatter
 from enum import StrEnum
@@ -8,7 +9,8 @@ from typing import Literal
 
 import yaml
 from confz import BaseConfig, DataSource, EnvSource, FileSource
-from pydantic import ByteSize, Field, NonNegativeInt, PositiveInt, model_validator
+from confz.exceptions import UpdateException
+from pydantic import ByteSize, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
 from pydantic_core import Url
 from pydantic_extra_types.pendulum_dt import Duration
 
@@ -37,21 +39,43 @@ def _user_config_source(path):
     return FileSource(file=path)
 
 
-class Concurrency(BaseConfig):
+class _Config(BaseConfig, extra="forbid"):
+    """拒绝拼写错误，避免意外继承移动、清理等默认行为。"""
+
+
+class Concurrency(_Config):
     movies: PositiveInt = 3
     images: PositiveInt = 3
 
 
-class Scanner(BaseConfig):
+class Scanner(_Config):
     ignored_id_pattern: list[str]
     input_directory: Path | None = None
-    filename_extensions: list[str]
+    filename_extensions: list[str] = Field(min_length=1)
     ignored_folder_name_pattern: list[str]
     minimum_size: ByteSize
     skip_nfo_dir: bool
 
+    @field_validator("input_directory", mode="before")
+    @classmethod
+    def reject_blank_directory(cls, value):
+        if isinstance(value, str) and not value.strip():
+            raise ValueError("扫描目录不能为空")
+        return value
 
-class Network(BaseConfig):
+    @field_validator("filename_extensions")
+    @classmethod
+    def normalize_extensions(cls, values):
+        extensions = []
+        for value in values:
+            suffix = value.strip().lower().removeprefix(".")
+            if not re.fullmatch(r"[a-z0-9]+", suffix):
+                raise ValueError("影片扩展名须为单个字母数字后缀，例如 .mp4")
+            extensions.append("." + suffix)
+        return list(dict.fromkeys(extensions))
+
+
+class Network(_Config):
     proxy_server: Url | None
     retry: NonNegativeInt = 3
     timeout: Duration
@@ -84,14 +108,14 @@ class MovieInfoField(StrEnum):
     preview_video = "preview_video"
 
 
-class R18Dev(BaseConfig):
+class R18Dev(_Config):
     update_interval: Literal["weekly", "monthly", "quarterly", "yearly"] = "monthly"
     required_keys: list[MovieInfoField] = Field(default_factory=lambda: [MovieInfoField.cover, MovieInfoField.title])
     normalize_actress_name: bool = True
     respect_source_id: bool = True
 
 
-class MovieDefault(BaseConfig):
+class MovieDefault(_Config):
     title: str
     actress: str
     series: str
@@ -100,7 +124,7 @@ class MovieDefault(BaseConfig):
     publisher: str
 
 
-class PathSummarize(BaseConfig):
+class PathSummarize(_Config):
     output_folder_pattern: str
     basename_pattern: str
     length_maximum: PositiveInt
@@ -109,43 +133,43 @@ class PathSummarize(BaseConfig):
     hard_link: bool
 
 
-class TitleSummarize(BaseConfig):
+class TitleSummarize(_Config):
     remove_trailing_actor_name: bool
 
 
-class NFOSummarize(BaseConfig):
+class NFOSummarize(_Config):
     basename_pattern: str
     title_pattern: str
     custom_genres_fields: list[str]
     custom_tags_fields: list[str]
 
 
-class ExtraFanartSummarize(BaseConfig):
+class ExtraFanartSummarize(_Config):
     enabled: bool
     scrap_interval: Duration
 
 
-class SlimefaceEngine(BaseConfig):
+class SlimefaceEngine(_Config):
     name: Literal["slimeface"]
 
 
-class CoverCrop(BaseConfig):
+class CoverCrop(_Config):
     engine: SlimefaceEngine | None = None
     on_id_pattern: list[str]
 
 
-class CoverSummarize(BaseConfig):
+class CoverSummarize(_Config):
     basename_pattern: str
     highres: bool
     add_label: bool
     crop: CoverCrop
 
 
-class FanartSummarize(BaseConfig):
+class FanartSummarize(_Config):
     basename_pattern: str
 
 
-class Summarizer(BaseConfig):
+class Summarizer(_Config):
     default: MovieDefault
     censor_options_representation: list[str]
     title: TitleSummarize
@@ -159,7 +183,7 @@ class Summarizer(BaseConfig):
     extra_fanarts: ExtraFanartSummarize
 
 
-class TranslateRuntime(BaseConfig):
+class TranslateRuntime(_Config):
     threads: PositiveInt = 6
     threads_batch: PositiveInt = 6
     ctx_size: PositiveInt = 8192
@@ -170,7 +194,7 @@ class TranslateRuntime(BaseConfig):
     startup_timeout: PositiveInt = 300
 
 
-class TranslateGeneration(BaseConfig):
+class TranslateGeneration(_Config):
     temperature: float = Field(default=0.7, ge=0, le=2)
     top_p: float = Field(default=0.6, gt=0, le=1)
     top_k: PositiveInt = 20
@@ -179,7 +203,7 @@ class TranslateGeneration(BaseConfig):
     timeout: PositiveInt = 1800
 
 
-class Translator(BaseConfig):
+class Translator(_Config):
     model: Literal["hy_mt2_7b_q4_k_m", "hy_mt2_1_8b_q4_k_m"] = "hy_mt2_7b_q4_k_m"
     model_dir: Path = Path("/app/models")
     auto_download: bool = True
@@ -200,7 +224,7 @@ class Translator(BaseConfig):
         return data
 
 
-class Other(BaseConfig):
+class Other(_Config):
     debug: bool = False
 
 
@@ -232,7 +256,7 @@ def get_config_source(argv=None):
     parser = ArgumentParser(prog="JavSP", description="使用 R18.dev 本地数据库的影片元数据整理工具",
                             formatter_class=RawTextHelpFormatter, allow_abbrev=False)
     parser.add_argument("-c", "--config", help="使用指定的配置文件")
-    args, _ = parser.parse_known_args(argv)
+    args, remaining = parser.parse_known_args(argv)
     sources = [FileSource(file=resource_path(DEFAULT_CONFIG_FILE))]
     user_config = args.config if args.config is not None else _find_user_config()
     if user_config is not None:
@@ -241,25 +265,36 @@ def get_config_source(argv=None):
             sources.append(source)
     sources.append(EnvSource(prefix="JAVSP_", allow_all=True, nested_separator="__"))
     overrides = {}
-    for index, argument in enumerate(argv):
-        if argument.startswith("--o"):
-            if index + 1 >= len(argv) or argv[index + 1].startswith("--"):
-                raise ConfigLoadError(f"配置覆盖参数缺少值: {argument}")
-            target = overrides
-            parts = argument[3:].split(".")
-            for part in parts[:-1]:
-                target = target.setdefault(part, {})
-            target[parts[-1]] = argv[index + 1]
+    arguments = iter(remaining)
+    for argument in arguments:
+        if not re.fullmatch(r"--o[a-zA-Z_][\w]*(?:\.[a-zA-Z_][\w]*)*", argument):
+            option = argument.split("=", 1)[0] if argument.startswith("-") else "位置参数"
+            raise ConfigLoadError(f"不支持的命令行参数: {option}，配置覆盖请使用 --o字段路径 值")
+        value = next(arguments, None)
+        if value is None or value.startswith("--"):
+            raise ConfigLoadError(f"配置覆盖参数缺少值: {argument}")
+        target = overrides
+        parts = argument[3:].split(".")
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+            if not isinstance(target, dict):
+                raise ConfigLoadError(f"配置覆盖路径冲突: {argument}")
+        if isinstance(target.get(parts[-1]), dict):
+            raise ConfigLoadError(f"配置覆盖路径冲突: {argument}")
+        target[parts[-1]] = value
     sources.append(DataSource(data=overrides))
     return sources
 
 
 def load_config(argv=None):
     """入口调用的配置加载器；导入配置模型不会读取文件或解析 CLI。"""
-    return Cfg(config_sources=get_config_source(argv))
+    try:
+        return Cfg(config_sources=get_config_source(argv))
+    except UpdateException as error:
+        raise ConfigLoadError("配置覆盖路径与已有字段类型冲突") from error
 
 
-class Cfg(BaseConfig):
+class Cfg(_Config):
     concurrency: Concurrency = Field(default_factory=Concurrency)
     scanner: Scanner
     network: Network

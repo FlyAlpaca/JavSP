@@ -5,6 +5,7 @@ from javsp.publish.output import OutputExecutor
 """文件移动失败时整组回滚，保留原始内容。"""
 
 import errno
+import json
 from pathlib import Path
 
 import pytest
@@ -100,3 +101,86 @@ def test_rollback_failure_reports_paths_and_keeps_recoverable_file(scene, monkey
     assert str(src / "ABC-123-CD1.mp4") in str(exc.value)
     assert (dst / "renamed-CD1.mp4").read_bytes() == b"\x00"
     assert (src / "ABC-123-CD2.mp4").read_bytes() == b"\x01"
+
+
+@pytest.mark.parametrize("mode", ["cross_device", "rename", "hardlink"])
+@pytest.mark.parametrize("change", ["missing", "replaced"])
+def test_changed_target_after_publication_is_not_accepted(scene, monkeypatch, mode, change):
+    movie, src, dst = scene
+    source = src / "ABC-123-CD1.mp4"
+    target = dst / "renamed-CD1.mp4"
+    original = transaction.os.link if mode == "hardlink" else transaction._rename_new
+
+    def publish(old, new):
+        if mode == "cross_device" and Path(old) == source:
+            raise OSError(errno.EXDEV, "cross device")
+        original(old, new)
+        if Path(new) == target:
+            if change == "missing":
+                target.unlink()
+            else:
+                replacement = dst / "replacement"
+                replacement.write_bytes(b"x")
+                transaction.shutil.copystat(target, replacement)
+                replacement.replace(target)
+
+    if mode == "hardlink":
+        monkeypatch.setattr(transaction.os, "link", publish)
+    else:
+        monkeypatch.setattr(transaction, "_rename_new", publish)
+    with pytest.raises(transaction.RecoveryError) as error:
+        OutputExecutor(load_config()).execute_files(movie, hardlink=mode == "hardlink")
+    if mode == "rename":
+        assert not source.exists()
+    else:
+        assert source.read_bytes() == b"\x00"
+    if change == "missing":
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b"x"
+    assert (src / "ABC-123-CD2.mp4").read_bytes() == b"\x01"
+    manifest = json.loads((Path(error.value.paths[0]) / "recovery.json").read_text(encoding="utf-8"))
+    assert manifest["errors"] and manifest["entries"][0]["target"] == str(target)
+
+
+@pytest.mark.parametrize("changed", ["source", "target"])
+def test_cross_device_rollback_rechecks_both_copies_before_unlink(scene, monkeypatch, changed):
+    movie, src, dst = scene
+    source = src / "ABC-123-CD1.mp4"
+    target = dst / "renamed-CD1.mp4"
+    rename = transaction._rename_new
+
+    def publish(old, new):
+        if Path(old) in (source, target):
+            raise OSError(errno.EXDEV, "cross device")
+        if old == movie.files[1]:
+            raise OSError("second move failed")
+        rename(old, new)
+        if Path(new) == source:
+            (source if changed == "source" else target).write_bytes(b"external")
+
+    monkeypatch.setattr(transaction, "_rename_new", publish)
+    with pytest.raises(transaction.RecoveryError) as error:
+        OutputExecutor(load_config()).execute_files(movie)
+    assert source.read_bytes() == (b"external" if changed == "source" else b"\x00")
+    assert target.read_bytes() == (b"external" if changed == "target" else b"\x00")
+    assert (Path(error.value.paths[0]) / "recovery.json").is_file()
+
+
+@pytest.mark.parametrize("hardlink", [False, True])
+def test_conflicting_external_link_to_source_is_not_rolled_back(scene, monkeypatch, hardlink):
+    movie, _, dst = scene
+    link = transaction.os.link
+
+    def conflict(old, new):
+        # 模拟另一个整理进程先创建了指向同一源文件的硬链接。
+        link(old, new)
+        raise FileExistsError(new)
+
+    if hardlink:
+        monkeypatch.setattr(transaction.os, "link", conflict)
+    else:
+        monkeypatch.setattr(transaction, "_rename_new", conflict)
+    with pytest.raises(FileExistsError):
+        OutputExecutor(load_config()).execute_files(movie, hardlink=hardlink)
+    assert (dst / "renamed-CD1.mp4").samefile(movie.files[0])

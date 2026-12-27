@@ -78,6 +78,72 @@ def test_rename_files_exact_match(tmp_path):
     assert not (src / "IPZ-380.srt").exists()
 
 
+def test_same_stem_subtitle_wins_over_fuzzy_id_and_leaves_unrelated_files(tmp_path):
+    src, dst = _setup_scene(tmp_path, "movie.mp4", "movie.SRT")
+    (src / "ABC-123.srt").write_bytes(b"fallback")
+    (src / "other.ass").write_bytes(b"unrelated")
+    movie = Movie("ABC-123")
+    movie.files = [str(src / "movie.mp4")]
+    movie.save_dir = str(dst)
+    movie.basename = "renamed"
+
+    result = OutputExecutor(load_config()).execute_files(movie)
+
+    assert (dst / "renamed.srt").read_bytes() == bytes(1024)
+    assert result.skipped_files == [str(src / "ABC-123.srt")]
+    assert (src / "ABC-123.srt").read_bytes() == b"fallback"
+    assert (src / "other.ass").read_bytes() == b"unrelated"
+
+
+@pytest.mark.parametrize("stems", [("CD0", "CD1"), ("A", "B"), ("ABC-123.01", "ABC-123.02")])
+def test_subtitles_follow_actual_slice_targets(tmp_path, stems):
+    src, dst = _setup_scene(tmp_path, stems[0] + ".mp4")
+    (src / (stems[1] + ".mp4")).write_bytes(b"second")
+    for stem in stems:
+        (src / (stem + ".ass")).write_text(stem)
+    movie = Movie("ABC-123")
+    movie.files = [str(src / (stem + ".mp4")) for stem in stems]
+    movie.save_dir = str(dst)
+    movie.basename = "renamed"
+
+    result = OutputExecutor(load_config()).execute_files(movie)
+
+    assert not result.skipped_files
+    for index, stem in enumerate(stems, 1):
+        assert (dst / f"renamed-CD{index}.mp4").exists()
+        assert (dst / f"renamed-CD{index}.ass").read_text() == stem
+
+
+def test_same_stem_subtitle_does_not_require_dvd_id(tmp_path):
+    src, dst = _setup_scene(tmp_path, "123_0456.mp4", "123_0456.srt")
+    movie = Movie(cid="123_0456")
+    movie.files = [str(src / "123_0456.mp4")]
+    movie.save_dir = str(dst)
+    movie.basename = "renamed"
+
+    OutputExecutor(load_config()).execute_files(movie)
+
+    assert (dst / "renamed.srt").exists()
+
+
+@pytest.mark.parametrize("prefix", ["", "ABC-123-"])
+def test_zero_padded_cd_subtitle_follows_video_numbering(tmp_path, prefix):
+    src, dst = _setup_scene(tmp_path, f"{prefix}CD1.mp4", f"{prefix}CD01.srt")
+    (src / f"{prefix}CD2.mp4").write_bytes(b"second")
+    (src / "abc123-CD02.srt").write_bytes(b"fuzzy")
+    (src / "DEF-456-CD01.ass").write_bytes(b"other")
+    movie = Movie("ABC-123")
+    movie.files = [str(src / f"{prefix}CD{i}.mp4") for i in (1, 2)]
+    movie.save_dir = str(dst)
+    movie.basename = "renamed"
+
+    OutputExecutor(load_config()).execute_files(movie)
+
+    assert (dst / "renamed-CD1.srt").exists()
+    assert (dst / "renamed-CD2.srt").read_bytes() == b"fuzzy"
+    assert (src / "DEF-456-CD01.ass").read_bytes() == b"other"
+
+
 def test_rename_files_fuzzy_no_dash(tmp_path):
     """ipz380.srt 应通过番号 IPZ-380 匹配到视频"""
     src, dst = _setup_scene(tmp_path, "IPZ-380.mp4", "ipz380.srt")

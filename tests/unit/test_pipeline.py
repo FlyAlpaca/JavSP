@@ -759,3 +759,48 @@ def test_scan_error_prevents_end_cleanup(scene, monkeypatch, failure):
         Pipeline(cfg, translator=object()).run(source)
     assert (historical / "old.nfo").read_bytes() == b"keep"
     assert (source / "ABC-123.mp4").exists()
+
+
+@pytest.mark.parametrize("stems", [("movie",), ("CD1", "CD2"), ("CD01", "CD02")])
+def test_parent_id_keeps_matching_subtitles_and_small_last_disc(scene, tmp_path, stems):
+    cfg, source, _ = scene
+    cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"minimum_size": 4})})
+    folder = source / "XYZ-123"
+    folder.mkdir()
+    for index, stem in enumerate(stems):
+        (folder / f"{stem}.mp4").write_bytes(b"main" if index == 0 else b"end")
+        (folder / f"{stem}.srt").write_text(stem)
+    (folder / "广告.mp4").write_bytes(b"x")
+    batch = Pipeline(cfg, translator=object()).run(source)
+    assert batch.exit_code == 0 and batch.total == 3
+    for index, stem in enumerate(stems):
+        suffix = f"-CD{index + 1}" if len(stems) > 1 else ""
+        target = tmp_path / "out" / "XYZ-123" / f"XYZ-123{suffix}"
+        assert target.with_suffix(".mp4").read_bytes() == (b"main" if index == 0 else b"end")
+        assert target.with_suffix(".srt").read_text() == stem
+    assert not folder.exists()
+
+
+def test_ambiguous_small_disc_is_not_cleaned(scene):
+    cfg, source, _ = scene
+    cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"minimum_size": 4})})
+    folder = source / "XYZ-123"
+    folder.mkdir()
+    (folder / "CD1.mp4").write_bytes(b"main")
+    (folder / "CD3.mp4").write_bytes(b"end")
+    result = Pipeline(cfg, translator=object()).run(source)
+    assert "XYZ-123" in result.scan.duplicates
+    assert (folder / "CD1.mp4").read_bytes() == b"main"
+    assert (folder / "CD3.mp4").read_bytes() == b"end"
+
+
+def test_configured_uppercase_extension_survives_scan_and_cleanup(scene, tmp_path):
+    from javsp.config import Cfg
+
+    cfg, source, _ = scene
+    data = cfg.model_dump()
+    data["scanner"]["filename_extensions"] = [" .MP4 "]
+    (source / "ABC-123.mp4").rename(source / "ABC-123.MP4")
+    batch = Pipeline(Cfg.model_validate(data), translator=object()).run(source)
+    assert batch.exit_code == 0 and batch.total == 2
+    assert (tmp_path / "out" / "ABC-123" / "ABC-123.MP4").read_bytes() == b"ABC-123"

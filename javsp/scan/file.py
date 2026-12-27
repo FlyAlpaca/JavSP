@@ -1,7 +1,6 @@
 """与文件相关的各类功能"""
 
 import ctypes
-import itertools
 import logging
 import os
 import re
@@ -25,6 +24,37 @@ from javsp.workflow.models import ScanResult
 logger = logging.getLogger(__name__)
 
 
+def _video_identity(path: str, cfg) -> tuple[str, bool]:
+    """返回影片标识与是否依靠父目录识别，大小分片使用相同规则。"""
+    folder, name = os.path.split(path)
+    # CD01 既可能被解析成 CD-01，也可能只是分片名。有明确父目录番号时以后者处理。
+    if re.fullmatch(r"cd\s*\d+", os.path.splitext(name)[0].strip(), re.I):
+        parent_id = get_id(os.path.basename(folder), cfg)
+        if parent_id:
+            return parent_id, True
+    identity = get_cid(name) or get_id(name, cfg)
+    if identity:
+        return identity, False
+    return get_id(path, cfg), True
+
+
+def _possible_parent_slice(path: str, siblings: list[str]) -> bool:
+    """仅将同目录的分片标记或与正片仅分片位不同的小文件交给整组校验。"""
+    folder, name = os.path.split(path)
+    stem = os.path.splitext(name)[0].strip().lower()
+    for video in siblings:
+        if os.path.dirname(video) != folder:
+            continue
+        if re.fullmatch(r"(?:(?:cd|disc|disk|part)[ ._-]*)?(?:[a-z]|\d+)", stem):
+            return True
+        other = os.path.splitext(os.path.basename(video))[0].strip().lower()
+        offset = len(os.path.commonprefix((stem, other)))
+        left, right = (re.match(r"\s*[a-z\d]\s*(.*)", value[offset:]) for value in (stem, other))
+        if left and right and left[1] == right[1]:
+            return True
+    return False
+
+
 def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
     """获取文件夹内的所有影片的列表（自动探测同一文件夹内的分片）"""
     # 由于实现的限制:
@@ -33,7 +63,7 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
 
     # 扫描所有影片文件并获取它们的番号
     dic = {}  # avid: [abspath1, abspath2...]
-    small_videos = {}
+    small_videos = []
     patterns = cfg.scanner.ignored_folder_name_pattern
     ignore_folder_name_pattern = re.compile("|".join(patterns)) if patterns else None
     skip_nfo = cfg.scanner.skip_nfo_dir
@@ -72,12 +102,9 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
                 # 忽略小于指定大小的文件
                 filesize = os.path.getsize(fullpath)
                 if filesize < cfg.scanner.minimum_size:
-                    small_videos.setdefault(file, []).append(fullpath)
+                    small_videos.append(fullpath)
                     continue
-                dvdid = get_id(fullpath, cfg)
-                cid = get_cid(fullpath)
-                # 如果文件名能匹配到cid，那么将cid视为有效id，因为此时dvdid多半是错的
-                avid = cid if cid else dvdid
+                avid, _ = _video_identity(fullpath, cfg)
                 if avid:
                     if avid in dic:
                         dic[avid].append(fullpath)
@@ -89,23 +116,21 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
                     result.unrecognized.append(fail)
                     logger.error(f"无法提取影片番号: '{fullpath}'")
     # 多分片影片容易有文件大小低于阈值的子片，进行特殊处理
-    has_avid = {}
-    for name in list(small_videos.keys()):
-        dvdid = get_id(name, cfg)
-        cid = get_cid(name)
-        avid = cid if cid else dvdid
-        if avid in dic:
-            dic[avid].extend(small_videos.pop(name))
-        elif avid:
-            has_avid[name] = avid
+    has_avid, skipped_files = set(), []
+    for path in sorted(small_videos):
+        avid, from_parent = _video_identity(path, cfg)
+        if avid in dic and (not from_parent or _possible_parent_slice(path, dic[avid])):
+            dic[avid].append(path)
+            continue
+        if avid and not from_parent:
+            has_avid.add(os.path.basename(path))
+        skipped_files.append(path)
     # 对于前面忽略的视频生成一个简单的提示
-    small_videos = {k: sorted(v) for k, v in sorted(small_videos.items())}
-    skipped_files = list(itertools.chain(*small_videos.values()))
     result.skipped.extend(skipped_files)
     skipped_cnt = len(skipped_files)
     if skipped_cnt > 0:
         if len(has_avid) > 0:
-            logger.info(f"跳过了 {', '.join(has_avid)} 等{skipped_cnt}个小于指定大小的视频文件")
+            logger.info(f"跳过了 {', '.join(sorted(has_avid))} 等{skipped_cnt}个小于指定大小的视频文件")
         else:
             logger.info(f"跳过了{skipped_cnt}个小于指定大小的视频文件")
         logger.debug("跳过的视频文件如下:\n" + "\n".join(skipped_files))

@@ -10,6 +10,7 @@ from javsp.datatype import Movie, MovieInfo
 from javsp.publish.naming import generate_names, validate_output_paths
 from javsp.publish.transaction import _key, _stamp
 from javsp.scan.avid import get_id, normalize_id
+from javsp.scan.file import SUB_EXTENSIONS
 
 
 def _snapshot(movie, info=None):
@@ -38,8 +39,14 @@ class OutputPlan:
     generate: bool = True
 
 
+def _disc_key(stem: str) -> tuple[str, int] | None:
+    match = re.search(r"cd\s*(\d+)\s*$", stem, re.I)
+    return (stem[:match.start()].casefold(), int(match[1])) if match else None
+
+
 def _file_operations(movie, cfg, hardlink):
     operations, warnings, occupied = [], [], set()
+    video_suffixes, disc_suffixes = {}, {}
     for index, source in enumerate(movie.files, 1):
         suffix = f"-CD{index}" if len(movie.files) > 1 else ""
         target = os.path.abspath(os.path.join(movie.save_dir, movie.basename + suffix + os.path.splitext(source)[1]))
@@ -50,23 +57,30 @@ def _file_operations(movie, cfg, hardlink):
         if stamp is None or not os.path.isfile(source) or os.path.islink(source):
             raise ValueError(f"影片源文件不存在或不是普通文件: {source}")
         operations.append(FileOperation(source, target, stamp, hardlink))
+        stem = Path(source).stem.casefold()
+        video_suffixes[stem] = suffix
+        if disc := _disc_key(stem):
+            disc_suffixes[disc] = suffix
     if cfg.summarizer.match_subtitles and movie.files:
         identity = normalize_id(movie.dvdid)
         parent = Path(movie.files[0]).parent
-        subtitles = []
-        if identity:
-            for source in sorted(parent.iterdir()):
-                if source.is_file() and source.suffix.lower() in (".srt", ".ass"):
-                    if normalize_id(get_id(source.stem, cfg)) == identity:
-                        subtitles.append(source)
+        exact, fallback = [], []
+        for source in sorted(parent.iterdir()):
+            if source.suffix.lower() not in SUB_EXTENSIONS or not source.is_file():
+                continue
+            # 同名字幕直接沿用对应视频的目标分片号，支持由父目录识别番号的影片。
+            suffix = video_suffixes.get(source.stem.casefold())
+            if suffix is not None:
+                exact.append((source, suffix))
+            elif (disc := _disc_key(source.stem)) in disc_suffixes:
+                fallback.append((source, disc_suffixes[disc]))
+            elif identity and normalize_id(get_id(source.stem, cfg)) == identity:
+                suffix = f"-CD{disc[1]}" if len(movie.files) > 1 and disc else ""
+                fallback.append((source, suffix))
+        subtitles = exact + fallback
         if len(movie.files) > 1 and len(subtitles) not in (0, len(movie.files)):
             warnings.append(f"多CD视频({len(movie.files)}个)与匹配字幕({len(subtitles)}个)数量不一致，仍将一起移动")
-        for source in subtitles:
-            suffix = ""
-            if len(movie.files) > 1:
-                match = re.search(r"cd(\d+)$", source.stem, re.I)
-                if match:
-                    suffix = f"-CD{match[1]}"
+        for source, suffix in subtitles:
             target = os.path.abspath(os.path.join(movie.save_dir, movie.basename + suffix + source.suffix.lower()))
             skip = os.path.lexists(target) or _key(target) in occupied
             if skip:

@@ -2,7 +2,7 @@
 
 import pytest
 
-from javsp.config import ConfigLoadError, _user_config_source
+from javsp.config import ConfigLoadError, _user_config_source, load_config
 
 
 def test_empty_config_uses_defaults(tmp_path):
@@ -27,8 +27,6 @@ def test_missing_explicit_config_preserves_cause(tmp_path):
 
 @pytest.mark.parametrize('source', ['file', 'environment', 'cli'])
 def test_removed_options_are_ignored_with_safe_migration_notice(tmp_path, monkeypatch, caplog, source):
-    from javsp.config import load_config
-
     path = tmp_path / 'config.yml'
     path.write_text('{}', encoding='utf-8')
     argv = ['-c', str(path)]
@@ -69,8 +67,6 @@ def test_removed_options_are_ignored_with_safe_migration_notice(tmp_path, monkey
 
 
 def test_local_rule_precedence_and_independent_loads(tmp_path, monkeypatch):
-    from javsp.config import load_config
-
     path = tmp_path / 'config.yml'
     path.write_text(
         'r18dev:\n  required_keys: [title]\n  normalize_actress_name: false\n  respect_source_id: false\n',
@@ -87,8 +83,6 @@ def test_local_rule_precedence_and_independent_loads(tmp_path, monkeypatch):
 
 
 def test_database_update_interval_precedence(tmp_path, monkeypatch):
-    from javsp.config import load_config
-
     path = tmp_path / "config.yml"
     path.write_text("r18dev:\n  update_interval: weekly\n", encoding="utf-8")
     args = ["-c", str(path)]
@@ -101,9 +95,46 @@ def test_database_update_interval_precedence(tmp_path, monkeypatch):
 @pytest.mark.parametrize('key,value', [('required_keys', '[not_a_field]'), ('normalize_actress_name', 'invalid'),
                                        ('respect_source_id', 'invalid'), ('update_interval', 'daily')])
 def test_invalid_local_rules_are_rejected(tmp_path, key, value):
-    from javsp.config import load_config
-
     path = tmp_path / 'config.yml'
     path.write_text(f'r18dev:\n  {key}: {value}\n', encoding='utf-8')
     with pytest.raises(ValueError):
         load_config(['-c', str(path)])
+
+
+@pytest.mark.parametrize("argv", [
+    ["--dry-run"], ["--preview"], ["--osummarizer.move_file", "false"],
+    ["--osummarizer.move_files"], ["--o", "true"], ["--osummarizer..move_files", "false"],
+    ["--oscanner", "true", "--oscanner.minimum_size", "50MiB"],
+    ["--oscanner.input_directory", ""], ["--oscanner.input_directory", "  "],
+])
+def test_unsafe_arguments_stop_before_startup(argv):
+    with pytest.raises(ValueError):
+        load_config(argv)
+
+
+@pytest.mark.parametrize("value", ["[]", "['']", "['.']", "['*.mp4']", "['mp4,mkv']", "['.mp4', 'a/b']"])
+def test_reject_invalid_video_extensions(tmp_path, value):
+    path = tmp_path / "config.yml"
+    path.write_text(f"scanner:\n  filename_extensions: {value}\n")
+    with pytest.raises(ValueError, match="filename_extensions"):
+        load_config(["-c", str(path)])
+
+
+def test_normalize_video_extensions(tmp_path):
+    path = tmp_path / "config.yml"
+    path.write_text("scanner:\n  filename_extensions: [' .MP4 ', MKV, .mp4, 3gp]\n")
+    assert load_config(["-c", str(path)]).scanner.filename_extensions == [".mp4", ".mkv", ".3gp"]
+
+
+def test_unknown_user_and_environment_keys_stop(tmp_path, monkeypatch):
+    path = tmp_path / "config.yml"
+    path.write_text("summarizer:\n  move_file: false\n")
+    with pytest.raises(ValueError, match="move_file"):
+        load_config(["-c", str(path)])
+    monkeypatch.setenv("JAVSP_SUMMARIZER__MOVE_FILE", "false")
+    with pytest.raises(ValueError, match="move_file"):
+        load_config([])
+    monkeypatch.delenv("JAVSP_SUMMARIZER__MOVE_FILE")
+    monkeypatch.setenv("JAVSP_SCANNER__INPUT_DIRECTORY", "")
+    with pytest.raises(ValueError, match="input_directory"):
+        load_config([])

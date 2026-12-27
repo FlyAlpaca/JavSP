@@ -183,3 +183,12 @@ def test_failure_summary_does_not_hide_crawl_error_without_source_details(capsys
     output = capsys.readouterr().out
     assert "IPX-658: 抓取数据：未获取到影片数据" in output
     assert output.count("IPX-658") == 1
+
+
+@pytest.mark.parametrize("argv", [["--dry-run"], ["--osummarizer.move_file", "false"], ["--oscanner.input_directory", ""]])
+def test_bad_arguments_never_prepare_or_scan(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["javsp", *argv])
+    monkeypatch.setattr(cli, "startup_context", lambda cfg: pytest.fail("无效参数不应准备资源"))
+    with pytest.raises(SystemExit) as error:
+        cli.entry()
+    assert error.value.code == 1

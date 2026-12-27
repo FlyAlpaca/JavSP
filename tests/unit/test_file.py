@@ -121,6 +121,52 @@ def test_scan_movies__from_folder(prepare_files):
     assert basenames[2] == "CD3.mp4"
 
 
+@pytest.mark.parametrize("first,last", [("CD1", "CD2"), ("影片1", "影片2"), ("A", "B"), ("01", "02")])
+def test_small_slice_uses_parent_id_and_excludes_ads(tmp_path, first, last):
+    folder = tmp_path / "ABC-123"
+    folder.mkdir()
+    main, tail = folder / f"{first}.mp4", folder / f"{last}.mp4"
+    touch_file_size(main, DEFAULT_SIZE)
+    tail.write_bytes(b"tail")
+    ad = folder / "广告1.mp4"
+    ad.write_bytes(b"ad")
+
+    result = Scanner(load_config()).scan(tmp_path)
+
+    assert [(movie.dvdid, movie.files) for movie in result.movies] == [("ABC-123", [str(main), str(tail)])]
+    assert result.skipped == [str(ad)]
+
+
+def test_small_slices_with_same_name_are_grouped_by_folder(tmp_path):
+    expected = {}
+    for avid in ("ABC-123", "DEF-456"):
+        folder = tmp_path / avid
+        folder.mkdir()
+        main, tail = folder / "CD1.mp4", folder / "CD2.mp4"
+        touch_file_size(main, DEFAULT_SIZE)
+        tail.write_bytes(b"tail")
+        expected[avid] = [str(main), str(tail)]
+
+    result = Scanner(load_config()).scan(tmp_path)
+
+    assert {movie.dvdid: movie.files for movie in result.movies} == expected
+    assert not result.duplicates and not result.skipped
+
+
+@pytest.mark.parametrize("name", ["CD3.mp4", "CD2.mkv", "part2.mp4"])
+def test_uncertain_small_slice_preserves_entire_group(tmp_path, name):
+    folder = tmp_path / "ABC-123"
+    folder.mkdir()
+    main, tail = folder / "CD1.mp4", folder / name
+    touch_file_size(main, DEFAULT_SIZE)
+    tail.write_bytes(b"tail")
+
+    result = Scanner(load_config()).scan(tmp_path)
+
+    assert not result.movies and not result.skipped
+    assert result.duplicates == {"ABC-123": [str(main), str(tail)]}
+
+
 # 分片以多位数字编号
 @pytest.mark.parametrize("files", [("ABC-123.01.mp4", "ABC-123.02.mp4", "ABC-123.03.mp4")])
 def test_scan_movies__0x123(prepare_files):

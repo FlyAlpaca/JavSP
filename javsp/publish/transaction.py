@@ -30,7 +30,10 @@ def _rename_new(source, target):
         if error not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
             raise OSError(error, os.strerror(error), str(target))
     # 缺少不覆盖重命名的平台：link 原子拒绝已有目标，再删除源名称。
+    expected = _stamp(source)
     os.link(source, target)
+    _verified_stamp(source, expected)
+    _verified_stamp(target, expected)
     os.unlink(source)
 
 
@@ -41,6 +44,18 @@ def _stamp(path):
     except FileNotFoundError:
         return None
     return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _same_file(current, expected):
+    # rename/link 会改变 ctime，核对身份、类型、大小及修改时间。
+    return current is not None and expected is not None and current[:5] == expected[:5]
+
+
+def _verified_stamp(path, expected):
+    current = _stamp(path)
+    if not _same_file(current, expected):
+        raise OSError(f"文件在转移时已消失或被修改: {path}")
+    return current
 
 
 def _key(path):
@@ -104,6 +119,22 @@ class FileTransaction:
         if _stamp(path) != expected:
             raise OSError(f"文件在规划/准备后被修改: {path}")
 
+    @staticmethod
+    def _install(entry, source, *, link=False):
+        try:
+            if link:
+                os.link(source, entry.target)
+            else:
+                _rename_new(source, entry.target)
+        except FileExistsError:
+            # 已明确发布失败，即使目标恰好是同一源文件的硬链接也不能由回滚删除。
+            entry.incoming_stamp = None
+            raise
+        # 先登记系统调用成功，再核对发布前的文件身份。回滚时不能把外部替换当作本次写入。
+        entry.installed = True
+        entry.source_removed = not link and source == entry.source
+        entry.stamp = _verified_stamp(entry.target, entry.incoming_stamp)
+
     def move(self, operation):
         self.check(operation.source, operation.source_stamp)
         if os.path.lexists(operation.target):
@@ -112,38 +143,34 @@ class FileTransaction:
         entry = _Entry(operation.target, operation.source, hardlink=operation.hardlink,
                        source_stamp=operation.source_stamp, incoming_stamp=operation.source_stamp)
         self.entries.append(entry)
-        if operation.hardlink:
-            try:
-                os.link(operation.source, operation.target)
-                entry.installed = True
-                entry.stamp = _stamp(operation.target)
-                entry.source_stamp = _stamp(operation.source)
-                return
-            except OSError as error:
+        try:
+            self._install(entry, operation.source, link=operation.hardlink)
+        except OSError as error:
+            if entry.installed or isinstance(error, FileExistsError):
+                raise
+            if operation.hardlink:
                 if os.path.lexists(operation.target):
-                    raise error
-                logger.warning(f"创建硬链接失败，回退为复制文件: '{operation.source}' -> '{operation.target}'")
-        else:
-            try:
-                _rename_new(operation.source, operation.target)
-                entry.installed, entry.source_removed = True, True
-                entry.stamp = _stamp(operation.target)
-                return
-            except OSError as error:
-                if error.errno != errno.EXDEV:
                     raise
+                logger.warning(f"创建硬链接失败，回退为复制文件: '{operation.source}' -> '{operation.target}'")
+            elif error.errno != errno.EXDEV:
+                raise
+        else:
+            if operation.hardlink:
+                entry.source_stamp = entry.stamp
+                self.check(operation.source, entry.source_stamp)
+            return
         staged = self.temp(operation.target)
         shutil.copy2(operation.source, staged)
         self.check(operation.source, operation.source_stamp)
-        if os.path.getsize(staged) != operation.source_stamp[3]:
+        entry.incoming_stamp = _stamp(staged)
+        if entry.incoming_stamp is None or entry.incoming_stamp[3] != operation.source_stamp[3]:
             raise OSError(f"跨设备复制大小校验失败: {operation.source}")
         if os.path.lexists(operation.target):
             raise FileExistsError(f"File exists: {operation.target}")
-        entry.incoming_stamp = _stamp(staged)
-        _rename_new(staged, operation.target)
-        entry.installed, entry.stamp = True, _stamp(operation.target)
+        self._install(entry, staged)
         if not operation.hardlink:
             self.check(operation.source, operation.source_stamp)
+            self.check(operation.target, entry.stamp)
             os.unlink(operation.source)
             entry.source_removed = True
 
@@ -156,29 +183,26 @@ class FileTransaction:
             backup = self.temp(target)
             entry.backup, entry.backup_origin_stamp = backup, expected
             os.replace(target, backup)
-            entry.backup_stamp = _stamp(backup)
-            if not self._same_file(entry.backup_stamp, expected):
-                raise OSError(f"产物在备份前被修改: {target}")
-        _rename_new(staged, target)
-        entry.installed, entry.stamp = True, _stamp(target)
-
-    @staticmethod
-    def _same_file(current, expected):
-        # rename/link 会改变 ctime；其余信息识别尚未登记完成的原子文件操作。
-        return current is not None and expected is not None and current[:5] == expected[:5]
+            entry.backup_stamp = _verified_stamp(backup, expected)
+        self._install(entry, staged)
 
     def _reconcile(self, entry):
         """信号可能在系统调用成功后、登记完成前到达，从文件身份补全状态。"""
         current = _stamp(entry.target)
-        if not entry.installed and self._same_file(current, entry.incoming_stamp):
+        if entry.stamp is None and _same_file(current, entry.incoming_stamp):
             entry.installed, entry.stamp = True, current
-            if entry.source and self._same_file(_stamp(entry.source), entry.source_stamp):
-                entry.source_stamp = _stamp(entry.source)
-        if entry.source and entry.installed and not os.path.lexists(entry.source):
+        elif entry.installed and entry.stamp is None:
+            raise OSError(f"无法确认已发布文件的身份，停止恢复: {entry.target}")
+        if entry.installed and _same_file(entry.stamp, entry.source_stamp):
+            # 硬链接操作被中断时，源和目标的 ctime 已同时更新。
+            entry.source_stamp = entry.stamp
+        if entry.source and not os.path.lexists(entry.source):
+            if not entry.installed:
+                raise OSError(f"源文件已消失且无法确认转移结果: {entry.source}")
             entry.source_removed = True
         if entry.backup and entry.backup_stamp is None:
             backup_stamp = _stamp(entry.backup)
-            if self._same_file(backup_stamp, entry.backup_origin_stamp):
+            if _same_file(backup_stamp, entry.backup_origin_stamp):
                 entry.backup_stamp = backup_stamp
             elif not entry.installed and current == entry.backup_origin_stamp:
                 # 备份移动未发生，旧目标仍在原位置；空占位文件只需清理。
@@ -205,12 +229,17 @@ class FileTransaction:
                             staged = self.temp(entry.source)
                             shutil.copy2(entry.target, staged)
                             self.check(entry.target, entry.stamp)
-                            if os.path.getsize(staged) != entry.stamp[3]:
+                            staged_stamp = _stamp(staged)
+                            if staged_stamp is None or staged_stamp[3] != entry.stamp[3]:
                                 raise OSError(f"回滚复制大小校验失败: {entry.source}")
                             if os.path.lexists(entry.source):
                                 raise FileExistsError(f"回滚源路径已存在: {entry.source}")
                             _rename_new(staged, entry.source)
+                            self.check(entry.target, entry.stamp)
+                            _verified_stamp(entry.source, staged_stamp)
                             os.unlink(entry.target)
+                        else:
+                            _verified_stamp(entry.source, entry.stamp)
                         entry.source_removed = False
                     else:
                         if entry.source:
@@ -222,6 +251,7 @@ class FileTransaction:
                     if os.path.lexists(entry.target):
                         raise FileExistsError(f"回滚目标路径已存在: {entry.target}")
                     _rename_new(entry.backup, entry.target)
+                    _verified_stamp(entry.target, entry.backup_stamp)
                     entry.backup = None
                     entry.backup_stamp = None
             except BaseException as error:
