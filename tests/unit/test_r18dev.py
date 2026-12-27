@@ -24,6 +24,8 @@ from javsp.crawl.r18dev import TABLES, lookup, prepare_database
 from javsp.datatype import Movie
 from javsp.metadata.actors import ActorMapping
 from javsp.metadata.summarizer import MetadataMerger
+from javsp.publish.nfo import write_nfo
+from javsp.publish.planner import OutputPlanner
 from javsp.runtime import RuntimeContext
 from javsp.scan.file import Scanner
 
@@ -875,3 +877,28 @@ def test_database_mode_failure_prevents_replacement(tmp_path, monkeypatch, caplo
     assert path.read_bytes() == before
     assert "无法继承数据库权限" in caplog.text
     assert not list(tmp_path.glob(".javsp-*.tmp"))
+
+
+@pytest.mark.parametrize("dvd, respect", [(None, True), ("ABC-123", False), ("ABC-123", True)])
+def test_cid_discs_keep_identity_through_lookup_planning_and_nfo(tmp_path, dvd, respect):
+    cid = "123_0456"
+    db = tmp_path / "lookup.sqlite"
+    prepare_database(db, session=Session(url("2026-10-06"), dump(videos=[(cid, dvd, "指定标题")])))
+    for part in ("CD01", "CD02"):
+        (tmp_path / f"{cid}-{part}.mp4").write_bytes(b"video")
+    cfg = load_config([])
+    cfg = cfg.model_copy(update={
+        "scanner": cfg.scanner.model_copy(update={"minimum_size": 0}),
+        "r18dev": cfg.r18dev.model_copy(update={"respect_source_id": respect}),
+    })
+    (movie,) = Scanner(cfg).scan(tmp_path).movies
+    runtime = RuntimeContext.create(cfg, base_dir=tmp_path)
+    runtime.database_path = db
+    result = CrawlerExecutor(cfg, runtime=runtime).crawl(movie)
+    info = MetadataMerger(cfg, aliases=ActorMapping()).merge(movie, result)
+    plan = OutputPlanner(cfg, root=tmp_path).plan(movie, info)
+    assert [Path(op.target).name for op in plan.operations] == [f"{cid}-CD1.mp4", f"{cid}-CD2.mp4"]
+    nfo = tmp_path / "test.nfo"
+    write_nfo(plan.movie.info, nfo, cfg)
+    ids = {element.get("type"): element.text for element in ET.parse(nfo).findall("uniqueid")}
+    assert ids.get("cid") == cid and ids.get("num") == dvd

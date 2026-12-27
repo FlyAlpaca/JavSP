@@ -1,5 +1,6 @@
 """串行和并发批次共享文件目标冲突规则，使用临时媒体和本地查询替身。"""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +10,7 @@ from PIL import Image
 from javsp.config import load_config
 from javsp.crawl import dispatcher
 from javsp.datatype import Movie, MovieInfo
+from javsp.publish import transaction
 from javsp.publish.transaction import FileTransaction
 from javsp.workflow.models import JobResult, OutputResult, Stage
 from javsp.workflow.pipeline import JobRunner, Pipeline
@@ -131,3 +133,44 @@ def test_custom_components_keep_serial_run(monkeypatch):
     monkeypatch.setattr(runner, "run", run)
     assert runner.run_batch(movies).exit_code == 0
     assert visited == movies
+
+
+@pytest.mark.parametrize("manifest_error", [False, True])
+def test_incomplete_rollback_always_stops_before_second_commit(batch_scene, tmp_path, monkeypatch, manifest_error):
+    source, run = batch_scene
+    old = source / "old.txt"
+    old.write_bytes(b"keep")
+    publish = FileTransaction.publish
+    rename = transaction._rename_new
+
+    def fail_after_publish(tx, staged, target, expected):
+        publish(tx, staged, target, expected)
+        if target.endswith(".nfo"):
+            raise OSError("metadata publish failed")
+
+    def fail_rollback(src, dst):
+        if Path(dst) == source / "ABC-123.mp4":
+            raise PermissionError("cannot restore " + chr(0xdcff))
+        rename(src, dst)
+
+    def no_space(*args, **kwargs):
+        raise OSError("recovery disk full")
+
+    monkeypatch.setattr(FileTransaction, "publish", fail_after_publish)
+    monkeypatch.setattr(transaction, "_rename_new", fail_rollback)
+    if manifest_error:
+        monkeypatch.setattr(transaction.json, "dump", no_space)
+    batch = run()
+
+    assert batch.exit_code == 1 and batch.aborted and not batch.error.recovered
+    assert len(batch.jobs) == 1 and [movie.dvdid for movie in batch.pending] == ["ABC-124"]
+    assert (source / "ABC-124.mp4").read_bytes() == b"124" and old.read_bytes() == b"keep"
+    assert (tmp_path / "out" / "ABC-123.mp4").read_bytes() == b"123"
+    assert batch.error.recovery_paths and all(Path(p).is_dir() for p in batch.error.recovery_paths)
+    manifest = Path(batch.error.recovery_paths[0]) / "recovery.json"
+    if manifest_error:
+        assert "recovery disk full" in str(batch.error) and not manifest.exists()
+    else:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        assert "metadata publish failed" in data["cause"]
+        assert chr(0xdcff) in data["errors"][0]
