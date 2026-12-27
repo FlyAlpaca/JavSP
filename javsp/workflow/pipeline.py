@@ -117,6 +117,32 @@ class JobRunner:
         except BaseException as cause:
             return self._failure(prepared.movie, cause, Stage.COMMIT, True)
 
+    def commit_in_batch(self, prepared: PreparedJob, targets: set[str], batch: BatchResult) -> JobResult:
+        """批次内按实际产物路径检查冲突，仅成功提交的影片占用目标。"""
+        planned = prepared.output.targets
+        conflicts = targets & planned
+        if conflicts:
+            self.executor.stage = Stage.COMMIT
+            batch.warnings.extend(self.executor.discard(prepared.output))
+            error = FileExistsError("批次目标冲突: " + ", ".join(sorted(conflicts)))
+            return self._failure(prepared.movie, error, Stage.COMMIT, False)
+        job = self.commit(prepared)
+        if job.success:
+            targets.update(planned)
+        return job
+
+    @staticmethod
+    def notify_result(batch, job, on_result):
+        if not on_result:
+            return
+        try:
+            on_result(job)
+        except (KeyboardInterrupt, SystemExit, GeneratorExit) as cause:
+            batch.aborted = True
+            batch.error = JobError(job.movie.dvdid or job.movie.cid or "未知番号", Stage.DONE, cause)
+        except Exception:
+            logger.warning("任务结果回调失败", exc_info=True)
+
     def _log_success(self, movie):
         task = f"任务 {self.task_id} " if self.task_id else ""
         logger.info("%s[%s] 整理完成: %s", task, movie.dvdid or movie.cid or "未知番号", movie.save_dir)
@@ -171,19 +197,28 @@ class JobRunner:
     def _run_serial(self, movies, on_result):
         movies = list(movies)
         batch = BatchResult(len(movies))
+        targets = set()
         for index, movie in enumerate(movies):
-            job = self.run(movie)
-            batch.jobs.append(job)
-            if on_result:
+            # 外部注入的组件可能只实现 execute，保留其单片调用约定。
+            job = self.run(movie) if self._custom_components else self.prepare(movie)
+            if isinstance(job, PreparedJob):
                 try:
-                    on_result(job)
-                except Exception:
-                    logger.warning("任务结果回调失败", exc_info=True)
+                    job = self.commit_in_batch(job, targets, batch)
+                except (KeyboardInterrupt, SystemExit, GeneratorExit) as cause:
+                    if self.executor.committed_result is None:
+                        batch.warnings.extend(self.executor.discard(job.output))
+                        batch.aborted = True
+                        batch.error = JobError(movie.dvdid or movie.cid or "未知番号", Stage.COMMIT, cause)
+                        batch.pending = movies[index:]
+                        break
+                    job = self._failure(movie, cause, Stage.COMMIT, True)
+            batch.jobs.append(job)
+            self.notify_result(batch, job, on_result)
             if job.cancelled or (job.error and not job.error.recovered):
                 batch.aborted = True
+                batch.error = job.error or JobError(movie.dvdid or movie.cid or "未知番号", Stage.DONE, job.interruption)
+            if batch.aborted:
                 batch.pending = movies[index + 1 :]
-                if job.interruption:
-                    batch.error = JobError(movie.dvdid or movie.cid or "未知番号", Stage.DONE, job.interruption)
                 break
         return batch
 

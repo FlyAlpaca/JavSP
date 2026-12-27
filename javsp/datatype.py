@@ -85,6 +85,7 @@ class MovieInfo(BaseModel):
 
     # 私有属性（不参与序列化和 model_fields）
     _cover_sources: dict[str, str] = PrivateAttr(default_factory=dict)
+    _prefer_cid: bool = PrivateAttr(default=False)
 
     @model_validator(mode="before")
     @classmethod
@@ -123,6 +124,7 @@ class MovieInfo(BaseModel):
             kwargs.setdefault("dvdid", dvdid.dvdid)
             kwargs.setdefault("cid", dvdid.cid)
             super().__init__(**kwargs)
+            self._prefer_cid = bool(dvdid.cid and not dvdid.dvdid)
             return
 
         if dvdid is not None:
@@ -162,7 +164,8 @@ class MovieInfo(BaseModel):
         """生成用来填充模板的字典"""
         info = self
         d = {}
-        d["num"] = info.dvdid or info.cid
+        # 仅由 CID 识别的影片，即使从本地库补齐 DVD 编号也沿用原有命名方式。
+        d["num"] = info.cid if info._prefer_cid and info.cid else info.dvdid or info.cid
         d["title"] = info.title or cfg.summarizer.default.title
         d["rawtitle"] = info.ori_title or d["title"]
         d["actress"] = ",".join(info.actress) if info.actress else cfg.summarizer.default.actress

@@ -3,11 +3,14 @@
 from types import SimpleNamespace
 
 import pytest
+from lxml import etree
 
 from javsp.config import load_config
 from javsp.crawl import dispatcher
 from javsp.datatype import Movie, MovieInfo
 from javsp.metadata.summarizer import MetadataMerger
+from javsp.publish.naming import generate_names
+from javsp.publish.nfo import write_nfo
 from javsp.scan.file import Scanner
 from javsp.workflow.models import CrawlResult
 
@@ -76,14 +79,50 @@ def test_empty_folder_ignore_list_scans_subdirectories(tmp_path):
 
 @pytest.mark.parametrize('respect', [True, False])
 @pytest.mark.parametrize('cid_only', [True, False])
-def test_local_source_identity_rule_preserves_input(respect, cid_only):
+def test_local_source_identity_rule_preserves_input(tmp_path, respect, cid_only):
     cfg = load_config([])
-    cfg = cfg.model_copy(update={'r18dev': cfg.r18dev.model_copy(update={'respect_source_id': respect})})
+    options = cfg.r18dev.model_copy(update={'respect_source_id': respect, 'required_keys': ['dvdid', 'cid']})
+    cfg = cfg.model_copy(update={'r18dev': options})
     movie = Movie(cid='abc123') if cid_only else Movie('ABC-123')
     info = MovieInfo(dvdid='ABC-00123', cid='abc00123', title='title', cover='cover', genre=['分類'])
     result = CrawlResult({'r18dev': info}, [], movie.dvdid, movie.cid, movie.data_src)
     merged = MetadataMerger(cfg).merge(movie, result)
-    assert merged.dvdid == ('ABC-00123' if respect and not cid_only else movie.dvdid)
-    assert merged.cid == ('abc00123' if cid_only and respect else movie.cid)
+    dvdid = 'ABC-00123' if respect or cid_only else 'ABC-123'
+    cid = 'abc00123' if respect or not cid_only else 'abc123'
+    assert (merged.dvdid, merged.cid) == (dvdid, cid)
+    assert merged.field_sources['dvdid' if cid_only else 'cid'] == 'r18dev'
     assert info.dvdid == 'ABC-00123' and info.genre == ['分類']
     assert movie.info is None
+
+    movie.info = merged.model_copy(deep=True)
+    generate_names(movie, cfg, base_dir=tmp_path)
+    assert movie.basename == (cid if cid_only else dvdid)
+    target = tmp_path / "movie.nfo"
+    write_nfo(movie.info, target, cfg)
+    xml = etree.parse(str(target))
+    assert xml.xpath('/movie/uniqueid[@type="num" and @default="true"]/text()') == [dvdid]
+    assert xml.xpath('/movie/uniqueid[@type="cid"]/text()') == [cid]
+
+
+def test_merge_accepts_false_and_zero_and_uses_source_id_without_title():
+    cfg = load_config([])
+    options = cfg.r18dev.model_copy(update={"required_keys": ["uncensored", "score", "cid"]})
+    cfg = cfg.model_copy(update={"r18dev": options})
+    movie = Movie("ABC-123")
+    info = MovieInfo("ABC-00123", cid="abc00123", score=0, uncensored=False)
+    result = CrawlResult({"r18dev": info}, [], movie.dvdid, None, "normal")
+    merged = MetadataMerger(cfg).merge(movie, result)
+    assert merged.score == 0 and merged.uncensored is False
+    assert merged.dvdid == "ABC-00123" and merged.cid == "abc00123"
+    assert merged.field_sources["score"] == merged.field_sources["uncensored"] == "r18dev"
+
+
+@pytest.mark.parametrize("attr,value", [("cid", None), ("cid", " "), ("title", " "), ("genre", []), ("uncensored", None)])
+def test_merge_rejects_missing_required_fields(attr, value):
+    cfg = load_config([])
+    cfg = cfg.model_copy(update={"r18dev": cfg.r18dev.model_copy(update={"required_keys": [attr]})})
+    movie = Movie("ABC-123")
+    info = MovieInfo("ABC-123", **{attr: value})
+    result = CrawlResult({"r18dev": info}, [], movie.dvdid, None, "normal")
+    with pytest.raises(ValueError, match=attr):
+        MetadataMerger(cfg).merge(movie, result)

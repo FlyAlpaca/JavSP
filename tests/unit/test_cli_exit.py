@@ -109,14 +109,14 @@ def test_batch_continues_and_counts_failure(monkeypatch):
     movies = [Movie("ABC-123"), Movie("ABC-124")]
     visited = []
 
-    def run(self, movie):
+    def prepare(self, movie):
         visited.append(movie)
         if movie is movies[0]:
             return JobResult(movie, error=JobError("ABC-123", Stage.COMMIT, OSError("move failed")))
         movie.info = MovieInfo(movie)
         return JobResult(movie, output=OutputResult(movie))
 
-    monkeypatch.setattr(JobRunner, "run", run)
+    monkeypatch.setattr(JobRunner, "prepare", prepare)
     batch = JobRunner(cfg, translator=object()).run_batch(movies)
     successful, stats = summarize_batch(batch)
     assert visited == movies

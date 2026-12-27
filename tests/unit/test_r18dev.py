@@ -24,6 +24,7 @@ from javsp.datatype import Movie
 from javsp.metadata.actors import ActorMapping
 from javsp.metadata.summarizer import MetadataMerger
 from javsp.runtime import RuntimeContext
+from javsp.scan.file import Scanner
 
 SCHEMA = {
     "derived_video": [
@@ -440,6 +441,31 @@ def test_exact_dvd_duplicate_selection_is_independent_of_dump_order(tmp_path, re
     assert lookup(path, Movie("IPX-658")).cid == "118ipx00658"
     assert lookup(path, Movie("IPX-658")).title == "字典序最小CID"
     assert lookup(path, Movie(cid="ipx00658")).title == "无厂商前缀"
+
+
+def test_disc_markers_keep_exact_cid_when_dvd_has_multiple_versions(tmp_path):
+    videos = [("118ipx00658", "IPX-658", "默认版本"), ("ipx00658r", "IPX-658", "指定版本")]
+    path = tmp_path / "r18dev.sqlite"
+    prepare_database(path, session=Session(url("2026-10-06"), dump(videos=videos)))
+    for part in ("CD01", "CD02"):
+        (tmp_path / f"ipx00658r-{part}.mp4").write_bytes(b"video")
+    cfg = load_config([])
+    cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"minimum_size": 0})})
+    (movie,) = Scanner(cfg).scan(tmp_path).movies
+    assert movie.cid == "ipx00658r" and len(movie.files) == 2
+    assert lookup(path, movie).title == "指定版本"
+    assert lookup(path, Movie("IPX-658")).title == "默认版本"
+
+
+def test_actor_order_uses_numeric_ordinality_and_stable_ties(tmp_path):
+    path = tmp_path / "r18dev.sqlite"
+    prepare_database(path, session=Session(url("2026-10-06"), dump()))
+    rows = [("10", "10"), ("11", None), ("4", "2"), ("3", "02"), ("12", "unknown")]
+    with sqlite3.connect(path) as db:
+        for actor, position in rows:
+            db.execute("INSERT INTO derived_actress (id, name_kanji) VALUES (?, ?)", (actor, f"演员{actor}"))
+            db.execute("INSERT INTO derived_video_actress VALUES ('abc00123', ?, ?)", (actor, position))
+    assert lookup(path, Movie("ABC-123")).actress == ["女優", "演员4", "演员3", "演员10", "演员11", "演员12"]
 
 
 def test_imported_prefixes_enable_indexed_batch_cid_lookup(tmp_path, monkeypatch):

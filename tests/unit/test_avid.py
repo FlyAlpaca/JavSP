@@ -80,6 +80,17 @@ def test_cid_valid():
     assert "403abcd56789" == get_cid("403abcd56789cd1.mp4")
 
 
+@pytest.mark.parametrize("part", ["-CD1", "-cd2", "_Cd01", ".CD02", " CD1", "CD2"])
+@pytest.mark.parametrize("cid", ["118ipx00658", "h_086fsdss00615r", "1234wvr00001rp"])
+def test_cid_disc_suffix_preserves_exact_version(cid, part):
+    assert get_cid(f"{cid}{part}.mp4") == cid
+
+
+@pytest.mark.parametrize("cid", ["118ipx00658r2", "h_086fsdss00615r", "1234wvr00001rp", "abc00123cd12"])
+def test_cid_version_suffix_is_not_a_disc_marker(cid):
+    assert get_cid(f"{cid}.mp4") == cid
+
+
 def test_from_file():
     # 用来控制是否将转换结果覆盖原文件（便于检查所有失败的条目）
     write_back = False

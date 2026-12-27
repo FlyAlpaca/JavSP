@@ -48,14 +48,6 @@ class ConcurrentBatch:
                 except Exception:
                     logger.warning("进度回调失败", exc_info=True)
 
-    @staticmethod
-    def _notify(job, on_result):
-        if on_result:
-            try:
-                on_result(job)
-            except Exception:
-                logger.warning("任务结果回调失败", exc_info=True)
-
     def run(self, movies, on_result=None):
         if self.runner.translator is None:
             raise ValueError("翻译器未初始化，请传入翻译器或已准备的运行上下文")
@@ -78,11 +70,12 @@ class ConcurrentBatch:
         def record(index, job):
             job.task_id = str(index + 1)
             completed[index] = job
-            self._notify(job, on_result)
+            self.runner.notify_result(batch, job, on_result)
             if _fatal(job):
                 batch.aborted = True
-                resources.stopped.set()
                 batch.error = job.error or JobError(job.movie.dvdid or job.movie.cid, Stage.DONE, job.interruption)
+            if batch.aborted:
+                resources.stopped.set()
 
         try:
             for index in range(len(movies)):
@@ -105,18 +98,9 @@ class ConcurrentBatch:
                 resources.check()
                 result = future.result()
                 if isinstance(result, PreparedJob):
-                    conflicts = targets & result.output.targets
-                    if conflicts:
-                        runner.executor.stage = Stage.COMMIT
-                        batch.warnings.extend(runner.executor.discard(result.output))
-                        job = runner._failure(movies[index], FileExistsError("批次目标冲突: " + ", ".join(sorted(conflicts))),
-                                              Stage.COMMIT, False)
-                    else:
-                        # 提交回调直接在主线程执行，允许在提交前取消。
-                        runner.on_event = self.runner.on_event
-                        job = runner.commit(result)
-                        if job.success:
-                            targets.update(result.output.targets)
+                    # 提交回调直接在主线程执行，允许在提交前取消。
+                    runner.on_event = self.runner.on_event
+                    job = runner.commit_in_batch(result, targets, batch)
                 else:
                     job = result
                 if job.error and isinstance(job.error.cause, BatchCancelled):

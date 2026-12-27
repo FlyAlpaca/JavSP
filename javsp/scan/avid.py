@@ -270,7 +270,8 @@ def _extract_id(norm: str, filepath: Path = None) -> str:
 # CID 识别
 # =============================================================================
 
-CD_POSTFIX = re.compile(r"([-_]\w|cd\d)$")
+# 带分隔符的 CD 分片整体移除，紧贴 CID 的单数字 CD 编号沿用旧规则，保留其他版本后缀。
+CD_POSTFIX = re.compile(r"(?:[-_. ]cd\d{1,2}|cd\d|[-_]\w)$", re.I)
 
 
 def get_cid(filepath: str) -> str:

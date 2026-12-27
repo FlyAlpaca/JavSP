@@ -24,6 +24,13 @@ def resolve_alias(name, aliases, *, normalize_aliases=True):
     return name  # 如果找不到别名对应的固定名字，则返回原名
 
 
+def _has_value(value) -> bool:
+    """False 与 0 是有效值，空白文本和空集合仍需补齐。"""
+    if isinstance(value, str):
+        return bool(value.strip())
+    return isinstance(value, (bool, int, float)) or bool(value)
+
+
 def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases):
     """整理已复制的本地元数据并记录字段来源。"""
     final_info = MovieInfo(movie)
@@ -44,36 +51,29 @@ def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases):
             incoming = getattr(data, attr)
             current = getattr(final_info, attr)
             if attr == "cover":
-                if incoming and (incoming not in covers):
+                if _has_value(incoming) and incoming not in covers:
                     covers.append(incoming)
                     absorbed.append(attr)
             elif attr == "big_cover":
-                if incoming and (incoming not in big_covers):
+                if _has_value(incoming) and incoming not in big_covers:
                     big_covers.append(incoming)
                     absorbed.append(attr)
-            elif attr == "uncensored":
-                if (current is None) and (incoming is not None):
-                    setattr(final_info, attr, incoming)
-                    absorbed.append(attr)
-            else:
-                if (not current) and (incoming):
-                    setattr(final_info, attr, incoming)
-                    absorbed.append(attr)
+            elif not _has_value(current) and _has_value(incoming):
+                setattr(final_info, attr, incoming)
+                absorbed.append(attr)
             # 记录字段来源（仅记录首次填充该字段的来源）
             if attr in absorbed and attr not in field_sources:
                 field_sources[attr] = name
         if absorbed:
             logger.debug(f"从'{name}'中获取了字段: " + " ".join(absorbed))
-    # 正式番号取自本地库；关闭时保留扫描识别出的番号。
-    if cfg.r18dev.respect_source_id:
-        source = all_info.get("r18dev")
-        if source is not None and source.title:
-            if movie.dvdid:
-                final_info.dvdid = source.dvdid or movie.dvdid
-            else:
-                final_info.cid = source.cid or movie.cid
-    else:
-        final_info.dvdid, final_info.cid = movie.dvdid, movie.cid
+    # 始终补齐缺少的另一种标识；仅允许在开关开启时更改扫描已有的值。
+    source = all_info.get("r18dev")
+    if source is not None:
+        for attr in ("dvdid", "cid"):
+            current, incoming = getattr(movie, attr), getattr(source, attr)
+            if _has_value(incoming) and (not _has_value(current) or (cfg.r18dev.respect_source_id and incoming != current)):
+                setattr(final_info, attr, incoming)
+                field_sources[attr] = "r18dev"
 
     final_info.covers = covers
     final_info.big_covers = big_covers
@@ -110,7 +110,7 @@ def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases):
             final_info.actress_pics = pictures
 
     # 检查是否所有必需的字段都已经获得了值
-    missing_keys = [attr for attr in cfg.r18dev.required_keys if not getattr(final_info, attr, None)]
+    missing_keys = [attr for attr in cfg.r18dev.required_keys if not _has_value(getattr(final_info, attr, None))]
     if missing_keys:
         logger.error(f"本地记录缺少必需字段: {missing_keys}，整理失败")
         return missing_keys

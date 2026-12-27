@@ -437,7 +437,11 @@ def _gallery(first, last):
 def _name(db, table, relation, entity, content_id, fields):
     query = f"SELECT {fields} FROM {relation} AS r JOIN {table} AS e ON e.id = r.{entity}_id WHERE r.content_id = ?"
     if relation == "derived_video_actress":
-        query += " ORDER BY r.ordinality"
+        # 转储列按 TEXT 保存，按数字排位，缺失或非数字排在最后，同序按原始行顺序。
+        query += (
+            " ORDER BY CASE WHEN r.ordinality <> '' AND r.ordinality NOT GLOB '*[^0-9]*'"
+            " THEN CAST(r.ordinality AS INTEGER) END NULLS LAST, r.rowid"
+        )
     return db.execute(query, (content_id,)).fetchall()
 
 
