@@ -92,31 +92,21 @@ def test_cid_version_suffix_is_not_a_disc_marker(cid):
 
 
 def test_from_file():
-    # 用来控制是否将转换结果覆盖原文件（便于检查所有失败的条目）
-    write_back = False
-    rewrite_lines = []
-
+    cfg = load_config([])
     datafile = os.path.join(file_dir, "../data/testdata_avid.txt")
     with open(datafile, encoding="utf-8") as f:
-        lines = f.readlines()
-        for line_no, line in enumerate(lines, start=1):
+        for line_no, line in enumerate(f, start=1):
             items = line.strip("\r\n").split("\t")
             if len(items) == 2:
                 (filename, avid), ignore = items, False
             else:
                 filename, avid, ignore = items
-            guess_id = get_id(filename, cfg=load_config())
-            if write_back:
-                rewrite_lines.append(f"{filename}\t{guess_id}\n")
-                continue
+            guess_id = get_id(filename, cfg=cfg)
             if guess_id != avid:
                 if ignore:
                     print(f"Ignored: {guess_id} != {avid}\t'{filename}'")
                 else:
                     assert guess_id == avid.upper(), f"AV ID not match at line {line_no}"
-    if write_back:
-        with open(datafile, "w", encoding="utf-8") as f:
-            f.writelines(rewrite_lines)
 
 
 def test_cid_invalid():

@@ -19,7 +19,7 @@ __all__ = [
 
 from javsp.datatype import Movie
 from javsp.lib import format_bytes, re_escape
-from javsp.scan.avid import get_cid, get_id, guess_av_type, normalize_id
+from javsp.scan.avid import get_cid, get_id, get_id_from_name, guess_av_type, normalize_id
 from javsp.workflow.models import ScanResult
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,7 @@ def _video_identity(path: str, cfg) -> tuple[str, bool]:
     if (cid.isalpha() and cid != stem) or re.fullmatch(
         r"(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]+(?:\d{3,4}p|[248]k))?", stem, re.I
     ):
-        parent_id = get_id(os.path.basename(folder), cfg)
+        parent_id = get_id_from_name(os.path.basename(folder), cfg)
         if parent_id:
             return parent_id, True
     identity = cid or get_id(name, cfg)
@@ -113,10 +113,7 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
                     continue
                 avid, _ = _video_identity(fullpath, cfg)
                 if avid:
-                    if avid in dic:
-                        dic[avid].append(fullpath)
-                    else:
-                        dic[avid] = [fullpath]
+                    dic.setdefault(avid, []).append(fullpath)
                 else:
                     fail = Movie("无法识别番号")
                     fail.files = [fullpath]
@@ -154,7 +151,7 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
         # 一一对应的直接略过
         if len(files) == 1:
             continue
-        dirs = set([os.path.split(i)[0] for i in files])
+        dirs = {os.path.dirname(path) for path in files}
         # 不同位置的多部影片有相同番号时，略过并报错
         if len(dirs) > 1:
             non_slice_dup[avid] = files
@@ -172,20 +169,15 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
             del dic[avid]
             continue
         remaining = [pattern.sub(r"\1", i).lower() for i in basenames]
-        postfixes = [i[1:] for i in remaining]
-        slices = [i[0] for i in remaining]
-        # 如果有不同的后缀，说明有文件名不符合正则表达式条件（没有发生替换或不带分片信息）
-        if (
-            len(set(postfixes)) != 1
-            # remaining为初步提取的分片信息，不允许有重复值
-            or len(slices) != len(set(slices))
-        ):
+        by_slice = {item[0]: path for item, path in zip(remaining, files, strict=True)}
+        # 分片号必须唯一，其余后缀必须相同。
+        if len(by_slice) != len(files) or len({item[1:] for item in remaining}) != 1:
             logger.debug(f"无法识别分片信息: {prefix=}, {remaining=}")
             non_slice_dup[avid] = files
             del dic[avid]
             continue
         # 影片编号必须从 0/1/a 开始且编号连续
-        sorted_slices = sorted(slices)
+        sorted_slices = sorted(by_slice)
         first, last = sorted_slices[0], sorted_slices[-1]
         if (first not in ("0", "1", "a")) or (ord(last) != (ord(first) + len(sorted_slices) - 1)):
             logger.debug(f"无效的分片起始编号或分片编号不连续: {sorted_slices=}")
@@ -193,8 +185,7 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
             del dic[avid]
             continue
         # 生成最终的分片信息
-        mapped_files = [files[slices.index(i)] for i in sorted_slices]
-        dic[avid] = mapped_files
+        dic[avid] = [by_slice[part] for part in sorted_slices]
 
     # 汇总输出错误提示信息
     msg = ""

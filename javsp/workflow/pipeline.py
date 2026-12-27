@@ -133,15 +133,17 @@ class JobRunner:
 
     @staticmethod
     def notify_result(batch, job, on_result):
-        if not on_result:
-            return
-        try:
-            on_result(job)
-        except (KeyboardInterrupt, SystemExit, GeneratorExit) as cause:
+        if on_result:
+            try:
+                on_result(job)
+            except (KeyboardInterrupt, SystemExit, GeneratorExit) as cause:
+                batch.aborted = True
+                batch.error = JobError(job.movie.dvdid or job.movie.cid or "未知番号", Stage.DONE, cause)
+            except Exception:
+                logger.warning("任务结果回调失败", exc_info=True)
+        if job.must_stop:
             batch.aborted = True
-            batch.error = JobError(job.movie.dvdid or job.movie.cid or "未知番号", Stage.DONE, cause)
-        except Exception:
-            logger.warning("任务结果回调失败", exc_info=True)
+            batch.error = job.error or JobError(job.movie.dvdid or job.movie.cid or "未知番号", Stage.DONE, job.interruption)
 
     def _log_success(self, movie):
         task = f"任务 {self.task_id} " if self.task_id else ""
@@ -214,9 +216,6 @@ class JobRunner:
                     job = self._failure(movie, cause, Stage.COMMIT, True)
             batch.jobs.append(job)
             self.notify_result(batch, job, on_result)
-            if job.cancelled or (job.error and not job.error.recovered):
-                batch.aborted = True
-                batch.error = job.error or JobError(movie.dvdid or movie.cid or "未知番号", Stage.DONE, job.interruption)
             if batch.aborted:
                 batch.pending = movies[index + 1 :]
                 break

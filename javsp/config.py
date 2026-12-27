@@ -36,6 +36,8 @@ def _user_config_source(path):
         return None
     if not isinstance(data, dict):
         raise ConfigLoadError(f"配置文件顶层必须是映射: {path}")
+    if Path(path).suffix in {".yml", ".yaml"}:
+        return DataSource(data=data)
     return FileSource(file=path)
 
 
@@ -238,10 +240,7 @@ def _find_user_config() -> str | None:
     每个目录优先查找 config/config.yml，再查找 config.yml。
     Docker 中的用户配置位于 /app/config/config.yml。
     """
-    candidates = [os.getcwd()]
-    # 开发模式回退：源码根目录（javsp 包的上一级）
-    candidates.append(str(Path(__file__).resolve().parent.parent))
-    for dir_path in candidates:
+    for dir_path in dict.fromkeys((Path.cwd(), Path(__file__).resolve().parent.parent)):
         # 保留 Docker/既有部署的 config 子目录，同时兼容根目录配置。
         for filename in (USER_CONFIG_FILE, "config.yml"):
             candidate = os.path.join(dir_path, filename)

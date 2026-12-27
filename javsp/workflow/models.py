@@ -85,6 +85,11 @@ class JobResult:
     def success(self) -> bool:
         return self.error is None and self.output is not None
 
+    @property
+    def must_stop(self) -> bool:
+        """已提交后收到取消也须停止后续任务，普通失败在恢复完整时可继续。"""
+        return self.cancelled or self.interruption is not None or (self.error is not None and not self.error.recovered)
+
 
 @dataclass
 class BatchResult:

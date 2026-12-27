@@ -384,8 +384,9 @@ def test_small_cid_part_with_trailing_space_or_quality_is_never_skipped(tmp_path
 
 
 @pytest.mark.parametrize("first", ["CD-01", "CD1"])
-def test_hyphenated_small_disc_keeps_parent_number(tmp_path, first):
-    folder = tmp_path / "ABC-123"
+@pytest.mark.parametrize("name", ["ABC-123", "合集.ABC-123"])
+def test_hyphenated_small_disc_keeps_parent_number(tmp_path, first, name):
+    folder = tmp_path / name
     folder.mkdir()
     main, tail = folder / f"{first}.mp4", folder / "CD-02.mp4"
     touch_file_size(main, DEFAULT_SIZE)

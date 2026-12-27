@@ -31,39 +31,32 @@ def _has_value(value) -> bool:
     return isinstance(value, (bool, int, float)) or bool(value)
 
 
-def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases):
+def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases) -> MovieInfo:
     """整理已复制的本地元数据并记录字段来源。"""
     final_info = MovieInfo(movie)
     field_sources = {}
-    ########## 移除所有来源数据中，标题尾部的女优名 ##########
-    if cfg.summarizer.title.remove_trailing_actor_name:
-        for name, data in all_info.items():
-            data.title = remove_trail_actor_in_title(data.title, data.actress)
-    ########## 然后检查所有字段，如果某个字段还是默认值，则按照优先级选取数据 ##########
-    # 按照优先级取出各个来源获取到的信息
     attrs = MovieInfo.get_merge_fields()
-    covers, big_covers = [], []
-    # 记录每个字段来自哪个来源
+    candidates = {"cover": [], "big_cover": []}
     for name, data in all_info.items():
+        if cfg.summarizer.title.remove_trailing_actor_name:
+            data.title = remove_trail_actor_in_title(data.title, data.actress)
         absorbed = []
-        # 遍历所有属性，如果某一属性当前值为空而查询的数据中含有该属性，则采用来源的属性
         for attr in attrs:
             incoming = getattr(data, attr)
-            current = getattr(final_info, attr)
-            if attr == "cover":
-                if _has_value(incoming) and incoming not in covers:
-                    covers.append(incoming)
-                    absorbed.append(attr)
-            elif attr == "big_cover":
-                if _has_value(incoming) and incoming not in big_covers:
-                    big_covers.append(incoming)
-                    absorbed.append(attr)
-            elif not _has_value(current) and _has_value(incoming):
+            if not _has_value(incoming):
+                continue
+            # 封面保留全部候选及 URL 来源，字段本身仍取首个有效值。
+            if attr in candidates:
+                if incoming in candidates[attr]:
+                    continue
+                candidates[attr].append(incoming)
+                final_info._cover_sources.setdefault(incoming, name)
+            elif attr in field_sources:
+                continue
+            if attr not in field_sources:
                 setattr(final_info, attr, incoming)
-                absorbed.append(attr)
-            # 记录字段来源（仅记录首次填充该字段的来源）
-            if attr in absorbed and attr not in field_sources:
                 field_sources[attr] = name
+            absorbed.append(attr)
         if absorbed:
             logger.debug(f"从'{name}'中获取了字段: " + " ".join(absorbed))
     # 始终补齐缺少的另一种标识；仅允许在开关开启时更改扫描已有的值。
@@ -75,15 +68,8 @@ def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases):
                 setattr(final_info, attr, incoming)
                 field_sources[attr] = "r18dev"
 
-    final_info.covers = covers
-    final_info.big_covers = big_covers
-    # 对cover和big_cover赋值，避免后续检查必须字段时出错
-    if covers:
-        final_info.cover = covers[0]
-    if big_covers:
-        final_info.big_cover = big_covers[0]
-    ########## 部分字段放在最后进行检查 ##########
-    # 特殊的 genre
+    final_info.covers = candidates["cover"]
+    final_info.big_covers = candidates["big_cover"]
     if final_info.genre is None:
         final_info.genre = []
     if movie.hard_sub:
@@ -112,19 +98,8 @@ def _merge_info(movie: Movie, all_info: dict[str, MovieInfo], cfg, aliases):
     # 检查是否所有必需的字段都已经获得了值
     missing_keys = [attr for attr in cfg.r18dev.required_keys if not _has_value(getattr(final_info, attr, None))]
     if missing_keys:
-        logger.error(f"本地记录缺少必需字段: {missing_keys}，整理失败")
-        return missing_keys
+        raise ValueError(f"汇总数据失败：必需字段缺失 ({missing_keys})")
     final_info.field_sources = field_sources
-    for name, data in all_info.items():
-        for url in (data.cover, data.big_cover):
-            if url:
-                final_info._cover_sources.setdefault(url, name)
-    for field in ("cover", "big_cover"):
-        value = getattr(final_info, field)
-        for name, data in all_info.items():
-            if value and getattr(data, field) == value:
-                field_sources[field] = name
-                break
     return final_info
 
 
@@ -136,7 +111,4 @@ class MetadataMerger:
     def merge(self, movie: Movie, result: CrawlResult) -> MovieInfo:
         result.require_data()
         data = {name: info.model_copy(deep=True) for name, info in result.data.items()}
-        info = _merge_info(movie, data, self.cfg, self.aliases)
-        if isinstance(info, list):
-            raise ValueError(f"汇总数据失败：必需字段缺失 ({info})")
-        return info
+        return _merge_info(movie, data, self.cfg, self.aliases)

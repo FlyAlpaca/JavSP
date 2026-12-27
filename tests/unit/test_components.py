@@ -56,6 +56,16 @@ def test_merge_preserves_source_data_and_tracks_selected_cover():
     assert movie.info is None
 
 
+def test_merge_keeps_first_source_for_each_cover_field_and_fallback_url():
+    first = MovieInfo("ABC-123", title="title", cover="a")
+    second = MovieInfo("ABC-123", cover="b", big_cover="a")
+    result = CrawlResult({"first": first, "second": second}, [], "ABC-123", None, "normal")
+    merged = MetadataMerger(load_config([])).merge(Movie("ABC-123"), result)
+    assert merged.covers == ["a", "b"] and merged.big_covers == ["a"]
+    assert merged.field_sources["cover"] == "first" and merged.field_sources["big_cover"] == "second"
+    assert merged._cover_sources == {"a": "first", "b": "second"}
+
+
 def test_scanner_uses_supplied_id_patterns(tmp_path):
     (tmp_path / "XYZ-999 ABC-123.mp4").write_bytes(b"video")
     cfg = load_config()

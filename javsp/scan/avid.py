@@ -15,7 +15,7 @@ import os
 import re
 from pathlib import Path
 
-__all__ = ["get_id", "get_cid", "guess_av_type", "normalize_id", "dvd_id_candidates", "cid_candidates"]
+__all__ = ["get_id", "get_id_from_name", "get_cid", "guess_av_type", "normalize_id", "dvd_id_candidates", "cid_candidates"]
 
 _SERIAL_ID = re.compile(r"([A-Z]{2,10})[-_\s]*([0-9]{1,5})", re.I)
 _SPECIAL_PREFIXES = {"HEYZO", "RED", "SKY", "EX"}
@@ -221,19 +221,20 @@ def _format_no_sep(m):
 def get_id(filepath_str: str, cfg) -> str:
     """从给定的文件路径中提取番号（DVD ID）"""
     filepath = Path(filepath_str)
+    avid = get_id_from_name(filepath.stem, cfg)
+    if not avid and filepath.parent.name:
+        return _extract_id(filepath.parent.name.upper())
+    return avid
+
+
+def get_id_from_name(name: str, cfg) -> str:
+    """从完整目录名或去掉扩展名的文件名中识别番号。"""
     ignore_pattern = re.compile("|".join(cfg.scanner.ignored_id_pattern))
-    norm = ignore_pattern.sub("", filepath.stem).upper()
-
-    return _extract_id(norm, filepath)
+    return _extract_id(ignore_pattern.sub("", name).upper())
 
 
-def _extract_id(norm: str, filepath: Path = None) -> str:
-    """从规范化后的字符串中提取番号
-
-    Args:
-        norm: 已经过忽略模式过滤和大写化的文件名
-        filepath: 原始路径（用于回退到文件夹名匹配）
-    """
+def _extract_id(norm: str) -> str:
+    """从规范化后的字符串中提取番号。"""
     # 1. 尝试关键词规则
     for rule in _KEYWORD_RULES:
         result = rule.match(norm)
@@ -258,10 +259,6 @@ def _extract_id(norm: str, filepath: Path = None) -> str:
         avid = _extract_id(norm.replace(")(", "-"))
         if avid:
             return avid
-
-    # 5. 回退到文件所在文件夹名匹配
-    if filepath and filepath.parent.name != "":
-        return _extract_id(filepath.parent.name.upper())
 
     return ""
 

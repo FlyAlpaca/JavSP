@@ -26,11 +26,13 @@ def test_partial_user_config_keeps_defaults(tmp_path, monkeypatch):
     user_config = tmp_path / "config.yml"
     user_config.write_text("scanner:\n  minimum_size: 100MiB\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    sources = config.get_config_source()
-    with config.Cfg.change_config_sources(sources):
-        cfg = config.load_config()
-        assert cfg.scanner.minimum_size == 100 * 2**20
-        assert cfg.scanner.input_directory.as_posix() == "/media"
+    sources = config.get_config_source([])
+    # 本轮只合并已校验的内容，之后的修改在下一次加载时生效。
+    user_config.write_text("scanner:\n  minimum_size: 200MiB\n", encoding="utf-8")
+    cfg = config.Cfg(config_sources=sources)
+    assert cfg.scanner.minimum_size == 100 * 2**20
+    assert cfg.scanner.input_directory.as_posix() == "/media"
+    assert config.load_config([]).scanner.minimum_size == 200 * 2**20
 
 
 def test_scan_unreadable_child_stops(tmp_path, monkeypatch):

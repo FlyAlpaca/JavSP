@@ -27,10 +27,6 @@ class _Translator:
             self.resources.translation_slots.release()
 
 
-def _fatal(job):
-    return isinstance(job, JobResult) and (job.cancelled or (job.error and not job.error.recovered))
-
-
 class ConcurrentBatch:
     def __init__(self, runner):
         self.runner = runner
@@ -63,7 +59,7 @@ class ConcurrentBatch:
 
         def prepare(runner, movie):
             result = runner.prepare(movie)
-            if _fatal(result):
+            if isinstance(result, JobResult) and result.must_stop:
                 resources.stopped.set()
             return result
 
@@ -71,9 +67,6 @@ class ConcurrentBatch:
             job.task_id = str(index + 1)
             completed[index] = job
             self.runner.notify_result(batch, job, on_result)
-            if _fatal(job):
-                batch.aborted = True
-                batch.error = job.error or JobError(job.movie.dvdid or job.movie.cid, Stage.DONE, job.interruption)
             if batch.aborted:
                 resources.stopped.set()
 

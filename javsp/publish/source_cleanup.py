@@ -348,7 +348,7 @@ class SourceCleanup:
     def run(self, batch):
         try:
             if (not self.enabled or batch.aborted or batch.error or batch.pending or len(batch.jobs) != batch.total
-                    or any(job.cancelled or job.interruption or (job.error and not job.error.recovered) for job in batch.jobs)):
+                    or any(job.must_stop for job in batch.jobs)):
                 return
 
             moved = self._prepare(batch)
