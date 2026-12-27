@@ -68,7 +68,7 @@ network:
   # 设置代理服务器地址，支持 http, socks5/socks5h 代理，比如'http://127.0.0.1:1080'
   # null表示禁用代理
   proxy_server: null
-  # 图片下载失败时的重试次数
+  # 每个封面地址最多尝试的总次数（0 和 1 均只尝试一次）
   retry: 3
   # 单次网络请求的超时时间
   # 格式要求：https://en.wikipedia.org/wiki/ISO_8601#Durations

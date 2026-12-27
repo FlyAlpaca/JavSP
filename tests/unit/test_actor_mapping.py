@@ -339,6 +339,18 @@ def test_failed_update_preserves_valid_cache(tmp_path, response, caplog):
     assert "继续使用有效缓存" in caplog.text
 
 
+def test_actor_mapping_lock_failure_reuses_only_valid_cache(tmp_path):
+    path = tmp_path / "actor-mapping.xml"
+    (tmp_path / ".javsp-actor-mapping.xml.lock").mkdir()
+    session = Session()
+    with pytest.raises(ActorMappingError, match="无有效缓存"):
+        prepare_actor_mapping(path, session=session)
+    path.write_bytes(XML)
+    assert prepare_actor_mapping(path, session=session).row_count == 4
+    assert not session.head_calls and not session.calls
+    assert not path.with_suffix(".json").exists()
+
+
 def test_network_failure_requires_valid_cache(tmp_path):
     path = tmp_path / "actor-mapping.xml"
     offline = Session(error=requests.ConnectionError("offline"))

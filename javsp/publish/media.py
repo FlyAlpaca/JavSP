@@ -51,11 +51,11 @@ def dmm_cover_candidates(covers, big_covers):
 
 def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, resources=None, optional=False):
     """使用批次图片额度（独立调用最多三线程），高清全部失败后才尝试普通封面。"""
-    dmm = dmm_cover_candidates(covers, big_covers) if big_covers else None
+    dmm = dmm_cover_candidates(covers, big_covers) if big_covers is not None else None
     if dmm:
         big_covers, covers = dmm[:2], [dmm[2]]
     failed_reasons = []
-    retry = cfg.network.retry
+    attempts = max(1, cfg.network.retry)
     temp_dir = os.path.dirname(os.path.abspath(fanart_path))
 
     def download_group(urls, highres):
@@ -75,7 +75,7 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
                     return None
                 with tempfile.NamedTemporaryFile(prefix=".javsp-cover-", dir=temp_dir, delete=False) as temp:
                     temp_path = temp.name
-                for attempt in range(retry):
+                for attempt in range(attempts):
                     if resources:
                         resources.check()
                     if stopped.is_set():
@@ -114,11 +114,11 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
                             status = e.response.status_code if e.response is not None else "?"
                             failed_reasons.append(f"{label} {url}: HTTP {status}")
                             return None
-                        if attempt == retry - 1:
-                            failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e} (重试{retry}次)")
+                        if attempt == attempts - 1:
+                            failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e} (尝试{attempts}次)")
                     except Exception as e:
-                        if attempt == retry - 1:
-                            failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e} (重试{retry}次)")
+                        if attempt == attempts - 1:
+                            failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e} (尝试{attempts}次)")
                 return None
             except Exception as e:
                 failed_reasons.append(f"{label} {url}: {type(e).__name__}: {e}")

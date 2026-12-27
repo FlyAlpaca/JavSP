@@ -7,6 +7,7 @@ import re
 import sqlite3
 import threading
 import xml.etree.ElementTree as ET
+import zlib
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -293,6 +294,46 @@ def test_download_update_and_keep_old_on_failure(tmp_path):
     assert prepare_database(path, session=Session(url("2026-10-20"), dump(broken=True))) == path
     assert lookup(path, Movie("ABC-123")).title == "更新标题"
     assert not path.with_name(path.name + ".tmp").exists()
+
+
+def test_bad_deflate_clears_broken_parts_and_preserves_old_database(tmp_path):
+    path = tmp_path / "r18dev.sqlite"
+    previous_tmp = tmp_path / "r18dev.sqlite.tmp"
+    previous_tmp.write_bytes(b"another import")
+    damaged = bytearray(dump())
+    damaged[10] = 7  # 保留 gzip 文件头，令第一个 DEFLATE 块类型无效。
+    with pytest.raises(RuntimeError, match="数据库不可用") as failed:
+        prepare_database(path, session=Session(url("2026-10-13"), damaged))
+    assert isinstance(failed.value.__cause__, zlib.error)
+    assert not path.exists()
+    assert not list(tmp_path.glob("*.part*"))
+
+    prepare_database(path, session=Session(url("2026-10-06"), dump("原内容")))
+    expire_database(path)
+    before = path.read_bytes()
+    assert prepare_database(path, session=Session(url("2026-10-13"), damaged)) == path
+    assert path.read_bytes() == before
+    assert lookup(path, Movie("ABC-123")).title == "原内容"
+    assert not list(tmp_path.glob("*.part*"))
+    assert not list(tmp_path.glob("*.assembling"))
+    assert not list(tmp_path.glob(".javsp-*.tmp"))
+    assert previous_tmp.read_bytes() == b"another import"
+
+
+def test_database_lock_failure_reuses_only_valid_cache(tmp_path):
+    path = tmp_path / "r18dev.sqlite"
+    (tmp_path / ".javsp-r18dev.sqlite.lock").mkdir()
+    remote = Session(url("2026-10-13"), dump("新版"))
+    with pytest.raises(RuntimeError, match="无法锁定缓存"):
+        prepare_database(path, session=remote)
+
+    published = tmp_path / "previous.sqlite"
+    prepare_database(published, session=Session(url("2026-10-06"), dump("旧版")))
+    expire_database(published)
+    published.replace(path)
+    assert prepare_database(path, session=remote) == path
+    assert lookup(path, Movie("ABC-123")).title == "旧版"
+    assert not remote.calls
 
 
 def test_dvd_id_falls_back_to_unpadded_then_padded_cid(tmp_path):

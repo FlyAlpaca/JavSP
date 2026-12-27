@@ -12,6 +12,7 @@ from pathlib import Path
 
 import requests
 
+from javsp.cache_lock import CacheLockError, cache_lock
 from javsp.config import Translator
 from javsp.datatype import MovieInfo
 from javsp.download import DownloadError, DownloadSpec, clear_parts, download_file, parts
@@ -75,12 +76,18 @@ def _parts(spec: ModelSpec, model_dir: Path) -> list[tuple[int, int, Path]]:
 def ensure_model(cfg: Translator, session=None, *, proxy=None) -> Path:
     """在启动阶段验证缓存；缺失或损坏时下载并原子替换。"""
     spec = MODELS[cfg.model]
-    model_dir = cfg.model_dir
+    path = cfg.model_dir / spec.filename
     try:
-        model_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as error:
-        raise TranslateError(f"无法创建模型缓存目录 {model_dir}: {error}") from error
-    path = model_dir / spec.filename
+        with cache_lock(path):
+            return _ensure_model(cfg, path, spec, session, proxy)
+    except CacheLockError as error:
+        if _valid_model(path, spec):
+            logger.warning("翻译模型无法加锁，继续使用有效缓存: %s", error)
+            return path
+        raise TranslateError(f"翻译模型无法加锁且无有效缓存: {error}") from error
+
+
+def _ensure_model(cfg, path, spec, session, proxy):
     if _valid_model(path, spec):
         logger.debug("本地翻译模型校验通过: %s", path)
         return path
@@ -91,7 +98,7 @@ def ensure_model(cfg: Translator, session=None, *, proxy=None) -> Path:
     client = session or requests.Session()
     request_options = {"proxies": {"http": str(proxy), "https": str(proxy)}} if proxy is not None else {}
     temporary = None
-    download = DownloadSpec(spec.url, spec.size, model_dir / f".{spec.filename}.{spec.sha256}")
+    download = DownloadSpec(spec.url, spec.size, path.parent / f".{spec.filename}.{spec.sha256}")
     try:
         temporary = download_file(download, client=client, options=request_options, label="下载翻译模型", logger=logger)
         if not _valid_model(temporary, spec):

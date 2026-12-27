@@ -6,7 +6,9 @@ import io
 import logging
 import re
 import sqlite3
+import tempfile
 import xml.etree.ElementTree as ET
+import zlib
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -16,6 +18,7 @@ from urllib.parse import quote, urlparse
 import pendulum
 import requests
 
+from javsp.cache_lock import CacheLockError, cache_lock
 from javsp.datatype import MovieInfo
 from javsp.download import DownloadError, DownloadSpec, clear_parts, download_file
 from javsp.scan.avid import cid_candidates, dvd_id_candidates
@@ -308,6 +311,17 @@ def _next_update(imported_at: datetime, interval: str) -> datetime:
 def prepare_database(path: Path, *, session=None, proxy=None, update_interval: str = "monthly") -> Path:
     """本地库未到更新周期时跳过远端检查；失败时使用有效旧库，无有效库则终止。"""
     path = Path(path)
+    try:
+        with cache_lock(path):
+            return _prepare_database(path, session, proxy, update_interval)
+    except CacheLockError as error:
+        if _valid(path):
+            logger.warning("R18.dev 数据库无法加锁，继续使用有效旧库: %s", error)
+            return path
+        raise RuntimeError(f"R18.dev 数据库不可用，无法开始整理: {error}") from error
+
+
+def _prepare_database(path, session, proxy, update_interval):
     usable = _valid(path)
     if not path.exists():
         logger.info("未找到 R18.dev 本地数据库，将首次下载: %s", path)
@@ -328,7 +342,7 @@ def prepare_database(path: Path, *, session=None, proxy=None, update_interval: s
                 return path
     client = session or requests.Session()
     options = {"proxies": {"http": str(proxy), "https": str(proxy)}} if proxy is not None else {}
-    temporary = path.with_name(path.name + ".tmp")
+    temporary = None
     archive = None
     download = None
     try:
@@ -340,24 +354,30 @@ def prepare_database(path: Path, *, session=None, proxy=None, update_interval: s
             ):
                 logger.debug("R18.dev 本地数据库已是最新版本: %s", old_date)
                 return path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary.unlink(missing_ok=True)
-        identity = hashlib.sha256(f"{source.url}\0{source.size}\0{source.etag}".encode()).hexdigest()[:24]
+        # 保留默认库的续传文件名；同目录中其他库使用各自的分片。
+        key = f"{source.url}\0{source.size}\0{source.etag}"
+        if path.name != "r18dev.sqlite":
+            key += f"\0{path.name}"
+        identity = hashlib.sha256(key.encode()).hexdigest()[:24]
         download = DownloadSpec(source.url, source.size, path.parent / f".r18dev-{source.dump_date}-{identity}", source.etag)
         logger.info("正在下载并导入 R18.dev 数据库: %s", source.url)
         archive = download_file(download, client=client, options=options, label="下载 R18.dev 数据库", logger=logger)
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".javsp-{path.name}-", suffix=".tmp", delete=False) as temp:
+            temporary = Path(temp.name)
         with gzip.open(archive, "rb") as compressed:
             with io.TextIOWrapper(compressed, encoding="utf-8") as stream:
                 _import_dump(stream, temporary, source)
         if not _valid(temporary):
             raise ValueError("R18.dev 本地数据库校验失败")
         temporary.replace(path)
+        temporary = None
         clear_parts(download)
         logger.info("R18.dev 本地数据库已更新: %s", path)
         return path
     except (
         OSError,
         EOFError,
+        zlib.error,
         UnicodeError,
         sqlite3.Error,
         ValueError,
@@ -376,7 +396,8 @@ def prepare_database(path: Path, *, session=None, proxy=None, update_interval: s
             client.close()
         if archive is not None:
             archive.unlink(missing_ok=True)
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _url(value):

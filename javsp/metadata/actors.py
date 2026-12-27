@@ -15,6 +15,7 @@ import requests
 from lxml import etree
 from opencc import OpenCC
 
+from javsp.cache_lock import CacheLockError, cache_lock
 from javsp.download import DownloadError, DownloadSpec, ObjectChanged, clear_parts, download_file
 from javsp.lib import format_bytes
 
@@ -345,17 +346,32 @@ def prepare_actor_mapping(path: Path, *, session=requests, proxy=None) -> ActorM
         supplement = files("javsp.metadata").joinpath("data/actor-supplement.xml").read_bytes()
     except OSError as error:
         raise ActorMappingError(f"无法读取随包演员补充数据: {error}") from error
-    cached = None
-    cached_content = b""
-    metadata_path = path.with_suffix(".json")
-    etag = None
+    try:
+        with cache_lock(path):
+            return _update_actor_mapping(path, supplement, session, proxy)
+    except CacheLockError as error:
+        cached, _ = _cached_mapping(path, supplement)
+        if cached is None:
+            raise ActorMappingError(f"演员映射无法加锁且无有效缓存: {error}") from error
+        logger.warning("演员映射无法加锁，继续使用有效缓存: %s", error)
+        return cached
+
+
+def _cached_mapping(path, supplement):
     try:
         if path.stat().st_size > MAX_MAPPING_SIZE:
             raise ActorMappingError("演员映射文件过大")
-        cached_content = path.read_bytes()
-        cached = ActorMapping.from_xml(cached_content, supplement=supplement)
+        content = path.read_bytes()
+        return ActorMapping.from_xml(content, supplement=supplement), content
     except (OSError, ActorMappingError) as error:
-        logger.info("演员映射缓存不可用，将从 GitHub 获取: %s", error)
+        logger.info("演员映射缓存不可用: %s", error)
+        return None, b""
+
+
+def _update_actor_mapping(path, supplement, session, proxy):
+    cached, cached_content = _cached_mapping(path, supplement)
+    metadata_path = path.with_suffix(".json")
+    etag = None
     if cached is not None:
         try:
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))

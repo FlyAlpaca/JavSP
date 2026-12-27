@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import multiprocessing
 import re
 import sys
 import threading
@@ -12,6 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
+from javsp.cache_lock import cache_lock
 from javsp.config import Translator, load_config
 from javsp.datatype import MovieInfo
 from javsp.download import DownloadProgress
@@ -51,6 +53,50 @@ def test_cached_model_needs_no_network(tmp_path, small_model):
     path.write_bytes(content)
     session = MagicMock()
     assert ensure_model(Translator(model_dir=tmp_path), session) == path
+    session.get.assert_not_called()
+
+
+def _wait_for_model(directory, spec, started, ready):
+    MODELS["hy_mt2_7b_q4_k_m"] = spec
+    with cache_lock(directory / "other.gguf"):
+        started.set()
+    path = ensure_model(Translator(model_dir=directory, auto_download=False))
+    assert path == directory / spec.filename
+    ready.set()
+
+
+def test_concurrent_model_start_waits_for_publish_and_rechecks_after_interrupt(tmp_path, small_model):
+    spec, content = small_model
+    path = tmp_path / spec.filename
+    ctx = multiprocessing.get_context("spawn")
+    started, ready = ctx.Event(), ctx.Event()
+    waiter = ctx.Process(target=_wait_for_model, args=(tmp_path, spec, started, ready))
+    try:
+        with pytest.raises(KeyboardInterrupt), cache_lock(path):
+            waiter.start()
+            assert started.wait(10)  # 不同模型不争抢同一把锁。
+            assert not ready.wait(0.2)
+            path.write_bytes(content)
+            raise KeyboardInterrupt
+        waiter.join(10)
+        assert waiter.exitcode == 0 and ready.is_set()
+    finally:
+        if waiter.is_alive():
+            waiter.terminate()
+            waiter.join(5)
+
+
+def test_model_lock_failure_reuses_only_valid_cache(tmp_path, small_model):
+    spec, content = small_model
+    (tmp_path / f".javsp-{spec.filename}.lock").mkdir()
+    cfg = Translator(model_dir=tmp_path)
+    session = MagicMock()
+    path = tmp_path / spec.filename
+    path.write_bytes(b"X" * len(content))
+    with pytest.raises(TranslateError, match="无有效缓存"):
+        ensure_model(cfg, session)
+    path.write_bytes(content)
+    assert ensure_model(cfg, session) == path
     session.get.assert_not_called()
 
 

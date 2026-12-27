@@ -165,7 +165,7 @@ def test_all_failed_preserves_existing_cover_and_reports_retries(tmp_path, monke
     target.write_bytes(b"existing cover")
     result, reason = media.download_cover(["broken.jpg", "broken.jpg"], str(target), movie_id="ABC-123", cfg=cover_config)
     assert result is None
-    assert "broken.jpg" in reason and "Timeout" in reason and "重试2次" in reason
+    assert "broken.jpg" in reason and "Timeout" in reason and "尝试2次" in reason
     assert calls == ["broken.jpg", "broken.jpg"]
     assert target.read_bytes() == b"existing cover"
     assert not list(tmp_path.glob(".javsp-cover-*"))
@@ -298,3 +298,37 @@ def test_interrupted_shutdown_drains_inflight_request(tmp_path, monkeypatch, cov
     assert errors and isinstance(errors[0], KeyboardInterrupt)
     assert all(not worker.is_alive() for worker in workers)
     assert not list(tmp_path.glob(".javsp-cover-*"))
+
+
+@pytest.mark.parametrize("attempts,expected", [(0, 1), (1, 1), (3, 3)])
+def test_cover_attempt_count_includes_first_request(tmp_path, monkeypatch, cover_config, attempts, expected):
+    calls = []
+
+    def fail(url, *args, **kwargs):
+        calls.append(url)
+        raise requests.Timeout("test timeout")
+
+    cover_config.network.retry = attempts
+    monkeypatch.setattr(media, "download", fail)
+    url, reason = media.download_cover(["cover"], str(tmp_path / "image.jpg"), cfg=cover_config)
+    assert url is None and f"尝试{expected}次" in reason and "Timeout" in reason
+    assert calls == ["cover"] * expected
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("highres", [True, False])
+def test_dmm_with_only_thumbnail_tries_large_candidates_if_enabled(tmp_path, monkeypatch, cover_config, highres):
+    thumb = "https://pics.dmm.co.jp/digital/video/abc123/abc123ps.jpg"
+    high, large, _, _ = media.dmm_cover_candidates([thumb], [])
+    calls = []
+
+    def fetch(url, path, **kwargs):
+        calls.append(url)
+        if url == high:
+            raise requests.HTTPError("unavailable")
+        return save_image(path, "red")
+
+    monkeypatch.setattr(media, "download", fetch)
+    found, _ = media.download_cover([thumb], str(tmp_path / "image.jpg"), [] if highres else None, cfg=cover_config)
+    assert calls == ([high, large] if highres else [thumb])
+    assert found == calls[-1]
