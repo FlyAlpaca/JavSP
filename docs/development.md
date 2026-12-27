@@ -57,6 +57,7 @@
 - `cid_candidates()` 保留原有未补零、五位补零优先级，再补充原数字和二至四位候选；调用方可提供本地库实际观测的厂商前缀。
   CID 记录的非空 DVD 番号必须在 DVD 候选中。用户指定的完整 CID 始终按原值精确查询。
   默认按数据库的非空 `dvd_id` 更新输入 DVD 番号，库中仅有 CID 时保留输入 DVD 番号。扫描仅识别 CID 时，补齐的 DVD 编号写入 NFO，命名仍用 CID。
+  去掉分片标记后只剩纯字母的通用片名优先采用明确的父目录番号。仅当 JSON 同时含两个编号且需要保留 CID 命名时写入 `prefer_cid: true`，旧文件沿用原命名规则。
 
 研究依据：[R18.dev 首页](https://r18.dev/) 的搜索框直接给出 `URE-013 / ure00013`；
 [h.m.p 官方目录](https://www.hmp.jp/portal/catalog/goods/JH-HODV-20260/) 给出 `JH-HODV-20260`，

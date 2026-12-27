@@ -5,7 +5,7 @@ import logging
 import os
 from functools import cached_property
 
-from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, PrivateAttr, model_serializer, model_validator
 
 from javsp.lib import detect_special_attr
 
@@ -87,9 +87,16 @@ class MovieInfo(BaseModel):
     _cover_sources: dict[str, str] = PrivateAttr(default_factory=dict)
     _prefer_cid: bool = PrivateAttr(default=False)
 
-    @model_validator(mode="before")
+    @model_serializer(mode="wrap", when_used="json")
+    def _serialize_info(self, handler):
+        data = handler(self)
+        if self._prefer_cid and data.get("dvdid") and data.get("cid"):
+            data["prefer_cid"] = True
+        return data
+
+    @model_validator(mode="wrap")
     @classmethod
-    def _coerce_movie_input(cls, data):
+    def _coerce_movie_input(cls, data, handler):
         """支持从 Movie 实例或位置参数构造"""
         if isinstance(data, dict):
             # 处理 from_file 参数
@@ -105,11 +112,13 @@ class MovieInfo(BaseModel):
                 for k, v in file_data.items():
                     if k not in data or data[k] is None:
                         data[k] = v
-            return data
+            info = handler(data)
+            info._prefer_cid = data.get("prefer_cid") is True
+            return info
         # 如果传入的是 Movie 实例或其他对象
-        if hasattr(data, "dvdid") and hasattr(data, "cid"):
-            return {"dvdid": data.dvdid, "cid": data.cid}
-        return data
+        if not isinstance(data, cls) and hasattr(data, "dvdid") and hasattr(data, "cid"):
+            data = {"dvdid": data.dvdid, "cid": data.cid}
+        return handler(data)
 
     def __init__(self, dvdid: str = None, /, *, cid: str = None, from_file=None, **kwargs):
         """兼容旧式构造方式
@@ -157,8 +166,10 @@ class MovieInfo(BaseModel):
             d = json.load(f)
         # 只更新模型中已定义的字段
         for k, v in d.items():
-            if k in self.model_fields:
+            if k in type(self).model_fields:
                 setattr(self, k, v)
+        if "dvdid" in d or "cid" in d:
+            self._prefer_cid = d.get("prefer_cid") is True
 
     def get_info_dic(self, cfg) -> dict[str, str]:
         """生成用来填充模板的字典"""

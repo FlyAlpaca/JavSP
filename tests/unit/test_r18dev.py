@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 import zlib
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
@@ -767,3 +768,74 @@ def test_query_error_and_missing_runtime_are_failures(tmp_path):
     assert not result.data and result.failures[0][0] == "r18dev"
     with pytest.raises(ValueError):
         result.require_data()
+
+
+@pytest.mark.parametrize("table,column", [
+    ("derived_video", "title_ja"),
+    ("derived_video_actress", "ordinality"),
+    ("derived_maker", "name_en"),
+    ("video_cid_prefix", "prefix"),
+])
+def test_missing_lookup_column_disables_cache_until_repaired(tmp_path, wasabi_server, table, column):
+    path = tmp_path / "r18dev.sqlite"
+    prepare_database(path, session=Session(url("2026-10-06"), dump("旧版")))
+    with sqlite3.connect(path) as db:
+        db.execute(f"ALTER TABLE {table} RENAME COLUMN {column} TO missing")
+    before = path.read_bytes()
+    remote = Session(url("2026-10-13"), dump("修复版"))
+    wasabi_server.list_error = True
+    with pytest.raises(RuntimeError, match="数据库不可用"):
+        prepare_database(path, session=remote)
+    assert path.read_bytes() == before
+    wasabi_server.list_error = False
+    assert prepare_database(path, session=remote) == path
+    assert lookup(path, Movie("ABC-123")).title == "修复版"
+
+
+def test_lock_failure_rejects_cached_database_with_missing_lookup_column(tmp_path):
+    path = tmp_path / "r18dev.sqlite"
+    (tmp_path / ".javsp-r18dev.sqlite.lock").mkdir()
+    source = tmp_path / "previous.sqlite"
+    prepare_database(source, session=Session(url("2026-10-06"), dump()))
+    with sqlite3.connect(source) as db:
+        db.execute("ALTER TABLE derived_video DROP COLUMN title_ja")
+    source.replace(path)
+    remote = Session(url("2026-10-13"), dump())
+    with pytest.raises(RuntimeError, match="无法锁定缓存"):
+        prepare_database(path, session=remote)
+    assert not remote.calls
+
+
+@pytest.mark.parametrize("case", ["published", "fallback", "initial_failure"])
+def test_database_cleanup_errors_do_not_replace_update_outcome(tmp_path, monkeypatch, caplog, case):
+    path = tmp_path / "r18dev.sqlite"
+    if case == "fallback":
+        prepare_database(path, session=Session(url("2026-10-06"), dump("旧版")))
+        expire_database(path)
+    original_unlink = Path.unlink
+
+    def deny_unlink(file, *args, **kwargs):
+        if file.suffix in (".assembling", ".tmp"):
+            raise PermissionError(f"无法移除 {file.suffix}")
+        return original_unlink(file, *args, **kwargs)
+
+    def deny_parts(_spec):
+        raise PermissionError("无法清理分片")
+
+    monkeypatch.setattr(Path, "unlink", deny_unlink)
+    monkeypatch.setattr(r18dev, "clear_parts", deny_parts)
+    remote = Session(url("2026-10-13"), dump("新版") if case == "published" else b"bad gzip")
+    if case == "initial_failure":
+        with pytest.raises(RuntimeError, match="数据库不可用") as failure:
+            prepare_database(path, session=remote)
+        assert isinstance(failure.value.__cause__, gzip.BadGzipFile)
+        assert not path.exists()
+    else:
+        assert prepare_database(path, session=remote) == path
+        assert lookup(path, Movie("ABC-123")).title == ("新版" if case == "published" else "旧版")
+    assert caplog.text.count("无法清理分片") == 1
+    assert "无法移除 .assembling" in caplog.text
+    if case == "published":
+        assert "数据库更新失败" not in caplog.text
+    else:
+        assert "无法移除 .tmp" in caplog.text and "数据库更新失败" in caplog.text

@@ -406,3 +406,23 @@ def test_unassigned_small_disc_is_protected_but_ad_is_not(tmp_path, name):
     (tmp_path / "广告1.mp4").write_bytes(b"ad")
     scan = Scanner(load_config()).scan(tmp_path)
     assert scan.protected_files == [str(tail)]
+
+
+@pytest.mark.parametrize("digits", [1, 2])
+def test_alpha_stem_disc_keeps_explicit_folder_number(tmp_path, digits):
+    folder = tmp_path / "ABC-123"
+    folder.mkdir()
+    for i in (1, 2):
+        touch_file_size(folder / f"feature-CD{i:0{digits}d}.mp4", DEFAULT_SIZE)
+    (movie,) = Scanner(load_config()).scan(tmp_path).movies
+    assert movie.dvdid == "ABC-123" and not movie.cid and len(movie.files) == 2
+
+
+@pytest.mark.parametrize("cid,dvdid", [("123_0456", ""), ("118ipx00658", "IPX-658")])
+def test_exact_cid_never_uses_disc_number_or_folder_for_auxiliary_dvd_id(tmp_path, cid, dvdid):
+    folder = tmp_path / "XYZ-456"
+    folder.mkdir()
+    for i in (1, 2):
+        touch_file_size(folder / f"{cid}-CD0{i}.mp4", DEFAULT_SIZE)
+    (movie,) = Scanner(load_config()).scan(tmp_path).movies
+    assert movie.cid == cid and movie.dvdid == dvdid

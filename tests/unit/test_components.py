@@ -1,5 +1,6 @@
 """组件结果隔离、显式配置及元数据来源。"""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -126,3 +127,39 @@ def test_merge_rejects_missing_required_fields(attr, value):
     result = CrawlResult({"r18dev": info}, [], movie.dvdid, None, "normal")
     with pytest.raises(ValueError, match=attr):
         MetadataMerger(cfg).merge(movie, result)
+
+
+@pytest.mark.parametrize("respect", [True, False])
+def test_cid_only_naming_survives_json_roundtrip(tmp_path, respect):
+    cfg = load_config([])
+    cfg = cfg.model_copy(update={"r18dev": cfg.r18dev.model_copy(update={"respect_source_id": respect})})
+    movie = Movie(cid="123_0456")
+    source = MovieInfo("ABC-123", cid="123_0456", title="title", cover="cover")
+    result = CrawlResult({"r18dev": source}, [], None, movie.cid, "cid")
+    merged = MetadataMerger(cfg).merge(movie, result)
+    assert merged.get_info_dic(cfg)["num"] == movie.cid
+    path = tmp_path / "record.json"
+    merged.dump(path)
+    restored = MovieInfo(from_file=str(path))
+    assert restored.get_info_dic(cfg)["num"] == movie.cid
+    assert (restored.dvdid, restored.cid) == ("ABC-123", "123_0456")
+    assert MovieInfo.model_validate_json(merged.model_dump_json()).get_info_dic(cfg)["num"] == movie.cid
+    via_load = MovieInfo("OLD-123")
+    via_load.load(path)
+    assert via_load.get_info_dic(cfg)["num"] == movie.cid
+    legacy = {"dvdid": "ABC-123", "cid": "123_0456"}
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    via_load.load(path)
+    assert via_load.get_info_dic(cfg)["num"] == "ABC-123"
+    assert MovieInfo(from_file=str(path)).get_info_dic(cfg)["num"] == "ABC-123"
+    assert "prefer_cid" not in json.loads(source.model_dump_json())
+    assert "prefer_cid" not in MovieInfo.get_merge_fields()
+
+
+def test_only_dual_ids_need_a_json_naming_hint():
+    info = MovieInfo(Movie(cid="123_0456"), title="title")
+    assert MovieInfo.model_validate(info) is info
+    assert "prefer_cid" not in json.loads(info.model_dump_json())
+    info.dvdid = "XYZ-123"
+    assert json.loads(info.model_dump_json())["prefer_cid"] is True
+    assert "prefer_cid" not in json.loads(info.model_dump_json(exclude={"dvdid"}))

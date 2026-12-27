@@ -33,11 +33,15 @@ def _video_identity(path: str, cfg) -> tuple[str, bool]:
     folder, name = os.path.split(path)
     # CD01 既可能被解析成 CD-01，也可能只是分片名。有明确父目录番号时以后者处理。
     stem = os.path.splitext(name)[0].strip()
-    if re.fullmatch(r"(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]+(?:\d{3,4}p|[248]k))?", stem, re.I):
+    cid = get_cid(name)
+    # feature-CD1 等通用片名剥离分片号后只剩字母，优先沿用可识别的父目录番号。
+    if (cid.isalpha() and cid != stem) or re.fullmatch(
+        r"(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]+(?:\d{3,4}p|[248]k))?", stem, re.I
+    ):
         parent_id = get_id(os.path.basename(folder), cfg)
         if parent_id:
             return parent_id, True
-    identity = get_cid(name) or get_id(name, cfg)
+    identity = cid or get_id(name, cfg)
     if identity:
         return identity, False
     return get_id(path, cfg), True
@@ -209,8 +213,8 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
             mov = Movie(avid)
         else:
             mov = Movie(cid=avid)
-            # 即使初步识别为cid，也存储dvdid以供误识别时退回到dvdid模式进行抓取
-            mov.dvdid = get_id(files[0], cfg)
+            # 辅助番号仅从 CID 本体推断，避免将 CD-01 或父目录写成影片的 DVD 编号。
+            mov.dvdid = get_id(avid, cfg)
         mov.files = files
         # 一轮内先提交的影片可能已经移走，仍需保留它对原同名字幕的归属。
         mov.subtitle_peers = video_names[os.path.dirname(files[0])]

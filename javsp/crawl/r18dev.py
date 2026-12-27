@@ -29,18 +29,36 @@ _DUMP_PREFIX = "dumps/r18dotdev_dump_"
 _DUMP_NAME = re.compile(r"dumps/r18dotdev_dump_(\d{4}-\d{2}-\d{2})\.sql\.gz")
 _XML_NS = {"s": "http://s3.amazonaws.com/doc/2006-03-01/"}
 SOURCE = "r18dev"
-TABLES = {
-    "derived_video",
-    "derived_actress",
-    "derived_video_actress",
-    "derived_category",
-    "derived_video_category",
-    "derived_director",
-    "derived_video_director",
-    "derived_maker",
-    "derived_label",
-    "derived_series",
+_REQUIRED_COLUMNS = {
+    "derived_video": {
+        "content_id",
+        "dvd_id",
+        "title_ja",
+        "title_en",
+        "comment_ja",
+        "comment_en",
+        "runtime_mins",
+        "release_date",
+        "sample_url",
+        "maker_id",
+        "label_id",
+        "series_id",
+        "jacket_full_url",
+        "jacket_thumb_url",
+        "gallery_full_first",
+        "gallery_full_last",
+    },
+    "derived_actress": {"id", "name_kanji", "name_romaji", "image_url"},
+    "derived_video_actress": {"content_id", "actress_id", "ordinality"},
+    "derived_category": {"id", "name_ja", "name_en"},
+    "derived_video_category": {"content_id", "category_id"},
+    "derived_director": {"id", "name_kanji", "name_romaji"},
+    "derived_video_director": {"content_id", "director_id"},
+    "derived_maker": {"id", "name_ja", "name_en"},
+    "derived_label": {"id", "name_ja", "name_en"},
+    "derived_series": {"id", "name_ja", "name_en"},
 }
+TABLES = set(_REQUIRED_COLUMNS)
 ENTITY_TABLES = (
     "derived_actress",
     "derived_category",
@@ -161,6 +179,16 @@ def _connect(path):
     return sqlite3.connect(f"file:{quote(str(path.resolve()))}?mode=ro", uri=True)
 
 
+def _check_columns(db):
+    """新导入与缓存复用遵循同一套查询字段要求；旧库允许没有 CID 前缀表。"""
+    for table, names in _REQUIRED_COLUMNS.items():
+        present = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if not names.issubset(present):
+            raise ValueError(f"R18.dev 转储表 {table} 缺少所需字段: {', '.join(sorted(names - present))}")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_cid_prefix'").fetchone():
+        db.execute("SELECT series, prefix FROM video_cid_prefix LIMIT 0")
+
+
 def _valid(path):
     if not path.is_file():
         return False
@@ -171,11 +199,13 @@ def _valid(path):
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if not TABLES.issubset(tables) or "dump_meta" not in tables:
                 return False
+            _check_columns(db)
             return (
-                db.execute("SELECT COUNT(*) FROM derived_video").fetchone()[0] > 0
+                db.execute("SELECT 1 FROM derived_video LIMIT 1").fetchone() is not None
                 and db.execute("SELECT source_url FROM dump_meta").fetchone() is not None
             )
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, ValueError) as error:
+        logger.warning("R18.dev 数据库校验失败 %s: %s", path, error)
         return False
 
 
@@ -230,39 +260,7 @@ def _import_dump(stream, path, source: DumpObject):
                 insert_sql = f"INSERT INTO {current} VALUES ({', '.join('?' for _ in columns)})"
         if current is not None or seen != TABLES:
             raise ValueError("R18.dev 转储不完整或表结构已变化")
-        required = {
-            "derived_video": {
-                "content_id",
-                "dvd_id",
-                "title_ja",
-                "title_en",
-                "comment_ja",
-                "comment_en",
-                "runtime_mins",
-                "release_date",
-                "sample_url",
-                "maker_id",
-                "label_id",
-                "series_id",
-                "jacket_full_url",
-                "jacket_thumb_url",
-                "gallery_full_first",
-                "gallery_full_last",
-            },
-            "derived_actress": {"id", "name_kanji", "name_romaji", "image_url"},
-            "derived_video_actress": {"content_id", "actress_id", "ordinality"},
-            "derived_category": {"id", "name_ja", "name_en"},
-            "derived_video_category": {"content_id", "category_id"},
-            "derived_director": {"id", "name_kanji", "name_romaji"},
-            "derived_video_director": {"content_id", "director_id"},
-            "derived_maker": {"id", "name_ja", "name_en"},
-            "derived_label": {"id", "name_ja", "name_en"},
-            "derived_series": {"id", "name_ja", "name_en"},
-        }
-        for table, names in required.items():
-            present = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
-            if not names.issubset(present):
-                raise ValueError(f"R18.dev 转储表 {table} 缺少所需字段")
+        _check_columns(db)
         if db.execute("SELECT COUNT(*) FROM derived_video").fetchone()[0] == 0:
             raise ValueError("R18.dev 转储没有影片数据")
         db.execute("CREATE INDEX video_dvd ON derived_video (UPPER(REPLACE(REPLACE(dvd_id, '-', ''), ' ', '')))")
@@ -321,6 +319,14 @@ def prepare_database(path: Path, *, session=None, proxy=None, update_interval: s
         raise RuntimeError(f"R18.dev 数据库不可用，无法开始整理: {error}") from error
 
 
+def _cleanup_resource(label, action, *args, **kwargs):
+    """清理故障逐项告警，保留已经完成的发布、旧库回退或原始异常。"""
+    try:
+        action(*args, **kwargs)
+    except OSError as error:
+        logger.warning("R18.dev 数据库清理失败（%s）: %s", label, error)
+
+
 def _prepare_database(path, session, proxy, update_interval):
     usable = _valid(path)
     if not path.exists():
@@ -371,7 +377,7 @@ def _prepare_database(path, session, proxy, update_interval):
             raise ValueError("R18.dev 本地数据库校验失败")
         temporary.replace(path)
         temporary = None
-        clear_parts(download)
+        _cleanup_resource("下载分片", clear_parts, download)
         logger.info("R18.dev 本地数据库已更新: %s", path)
         return path
     except (
@@ -386,18 +392,18 @@ def _prepare_database(path, session, proxy, update_interval):
         DownloadError,
     ) as error:
         if download is not None and (archive is not None or isinstance(error, DownloadError)):
-            clear_parts(download)
+            _cleanup_resource("下载分片", clear_parts, download)
         logger.warning("R18.dev 数据库更新失败: %s", error)
         if usable:
             return path
         raise RuntimeError("R18.dev 数据库不可用，无法开始整理") from error
     finally:
         if session is None:
-            client.close()
+            _cleanup_resource("请求会话", client.close)
         if archive is not None:
-            archive.unlink(missing_ok=True)
+            _cleanup_resource(archive, archive.unlink, missing_ok=True)
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            _cleanup_resource(temporary, temporary.unlink, missing_ok=True)
 
 
 def _url(value):
