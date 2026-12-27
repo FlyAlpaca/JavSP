@@ -28,7 +28,7 @@ class _Tree:
 
 
 class SourceCleanup:
-    def __init__(self, root, cfg, scan):
+    def __init__(self, root, cfg, scan, *, protected_paths=()):
         self.root = Path(os.path.abspath(root))
         self.enabled = cfg.summarizer.move_files and not cfg.summarizer.path.hard_link
         self.cfg = cfg
@@ -59,6 +59,10 @@ class SourceCleanup:
         for path in self.protected:
             if path != self.output_prefix and path.is_relative_to(self.root) and path.exists():
                 self.warnings.append(f"保留正在使用的文件移动日志: {path}")
+        self._protect_resources((cfg.translator.model_dir, cfg._config_path, *protected_paths))
+        if self._protected(self.root):
+            self.enabled = False
+            return
         # 未进入本轮任务的分片也可能属于正片，按所在目录保留配套文件。
         for group in (*scan.duplicates.values(), scan.protected_files):
             for file in group:
@@ -74,6 +78,26 @@ class SourceCleanup:
         except OSError as error:
             self.enabled = False
             self.warnings.append(f"无法检查扫描根目录，跳过清理: {error}")
+
+    def _protect_resources(self, paths):
+        for resource in paths:
+            if resource is None:
+                continue
+            try:
+                # 配置可能通过符号链接引用扫描目录内的资源。
+                paths_to_keep = {Path(os.path.abspath(resource)), Path(resource).resolve()}
+            except (OSError, RuntimeError) as error:
+                self._protect(self.root)
+                self.warnings.append(f"无法确认运行资源位置，跳过清理: {error}")
+                return
+            for path in paths_to_keep:
+                if self.root.is_relative_to(path):
+                    self._protect(self.root)
+                    self.warnings.append(f"扫描目录位于运行资源目录内，跳过清理: {path}")
+                    return
+                if path.is_relative_to(self.root):
+                    self._protect(path)
+                    self.warnings.append(f"保留运行资源: {path}")
 
     def _output_prefix(self, pattern):
         # 只保护完整的固定目录组件，不将含字段的组件误当作固定前缀。
@@ -100,6 +124,18 @@ class SourceCleanup:
 
     def _overlaps_protected(self, path):
         return path in self.protected_parents or self._protected(path)
+
+    def _protect_hardlinks(self, moved):
+        # 暂存任一别名都会更新同一 inode 的 ctime。保留关联路径，其他文件仍做完整快照校验。
+        seen = {}
+        for path, stamp in self.snapshot.files.items():
+            first = seen.setdefault(stamp[:2], path)
+            if first == path:
+                continue
+            for alias in (first, path):
+                if alias not in moved and not self._protected(alias):
+                    self._protect(alias)
+                    self.warnings.append(f"保留指向同一文件的硬链接: {alias}")
 
     def _candidates(self):
         # 确定保护范围后再分组，每个条目只归属一棵最上层候选子树。
@@ -173,16 +209,21 @@ class SourceCleanup:
             tree.directories[current] = identity[:3]
             with os.scandir(current) as entries:
                 children = [Path(entry.path) for entry in entries]
-            if current == self.root:
-                self.root_children = set(children)
             for child in children:
-                # 首次遍历可隔离不可读项，复核时任何异常都要阻止删除。
                 if snapshot and child in self.protected:
                     continue
                 try:
                     child_stamp = _stamp(child)
                     if child_stamp is None:
                         raise _UnsafeCleanup(f"目录内容已变化: {child}")
+                except (OSError, _UnsafeCleanup) as error:
+                    if not snapshot:
+                        raise
+                    # 无法判断是否有有效影片，保留整个来源目录及配套文件。
+                    self._protect(current)
+                    self.warnings.append(f"无法确认 {child} 的状态，保留整个目录 {current}: {error}")
+                    return
+                try:
                     visit(child, child_stamp)
                 except (OSError, _UnsafeCleanup) as error:
                     if not snapshot:
@@ -231,6 +272,7 @@ class SourceCleanup:
                 if remaining.files or remaining.directories != tree.directories:
                     raise _UnsafeCleanup(f"暂存后源目录出现新增内容或目录变化: {path}")
             self._check_root_changes(tx.workspaces.values())
+            self._check_boundaries(staged=True)
             for target, stamp in targets.items():
                 tx.check(target, stamp)
             for entry in tx.entries:
@@ -287,14 +329,29 @@ class SourceCleanup:
         return moved
 
     def _check_root_changes(self, workspaces=()):
-        self._check_ancestors(self.root)
-        workspaces = {Path(path) for path in workspaces}
-        with os.scandir(self.root) as entries:
+        self._check_children(self.root, {Path(path) for path in workspaces})
+
+    def _check_children(self, directory, workspaces=()):
+        self._check_ancestors(directory)
+        with os.scandir(directory) as entries:
             for entry in entries:
                 path = Path(entry.path)
-                if (path not in self.root_children and path not in workspaces
-                        and not self._overlaps_protected(path)):
-                    raise _UnsafeCleanup(f"扫描根目录出现新增内容，跳过清理: {path}")
+                if (path not in self.snapshot.files and path not in self.snapshot.directories
+                        and path not in workspaces and not self._overlaps_protected(path)):
+                    raise _UnsafeCleanup(f"源目录出现新增内容，跳过清理: {path}")
+
+    def _check_boundaries(self, *, staged=False):
+        # 受保护子项使父目录被拆成多个候选，候选自身的复核无法发现新出现的兄弟文件。
+        for directory in self.snapshot.directories:
+            if directory == self.root or directory not in self.protected_parents or self._protected(directory):
+                continue
+            try:
+                self._check_children(directory)
+            except (OSError, _UnsafeCleanup) as error:
+                if staged:
+                    raise
+                self._protect(directory)
+                self.warnings.append(f"保留 {directory}: {error}")
 
     def run(self, batch):
         if (not self.enabled or batch.aborted or batch.error or batch.pending or len(batch.jobs) != batch.total
@@ -308,6 +365,8 @@ class SourceCleanup:
         selected = {}
         try:
             moved = self._prepare(batch)
+            self._protect_hardlinks(moved)
+            self._check_boundaries()
             for path, original in self._candidates().items():
                 if self._protected(path):
                     continue

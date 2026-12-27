@@ -239,7 +239,9 @@ class Pipeline:
 
     def run(self, root, review=None, on_result=None) -> BatchResult:
         scan = self.scan(root)
-        cleanup = SourceCleanup(root, self.cfg, scan)
+        base = getattr(self.runtime, "base_dir", None)
+        resources = (base / "config" if base else None, getattr(self.runtime, "database_path", None))
+        cleanup = SourceCleanup(root, self.cfg, scan, protected_paths=resources)
         if review:
             review(scan.movies, root)
         runner = JobRunner(

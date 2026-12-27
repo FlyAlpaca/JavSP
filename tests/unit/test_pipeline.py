@@ -834,3 +834,26 @@ def test_parent_id_language_subtitles_follow_disc_and_unknown_tag_survives(scene
     for disc in (1, 2):
         assert (tmp_path / "out" / "XYZ-123" / f"XYZ-123-CD{disc}.chs.srt").read_text() == str(disc)
     assert (folder / "CD01.unknown.srt").read_text() == "unresolved"
+
+
+@pytest.mark.parametrize("settings", ["", "scanner: {}"])
+def test_empty_batch_keeps_active_config_and_caches_under_scan_root(tmp_path, settings):
+    from javsp.runtime import RuntimeContext
+
+    root = tmp_path / "library"
+    base = root / "run"
+    cache = base / "config"
+    cache.mkdir(parents=True)
+    custom = root / "custom.yml"
+    custom.write_text(settings)
+    cfg = load_config(["-c", str(custom)]).model_copy()
+    runtime = RuntimeContext.create(cfg, base_dir=base)
+    runtime.database_path = root / "elsewhere.sqlite"
+    resources = [runtime.database_cache_path, runtime.actor_mapping_path, runtime.database_path, cache / "cache.part-v2-0"]
+    for resource in resources:
+        resource.write_bytes(b"active")
+    (root / "old.txt").write_text("old")
+    batch = Pipeline(cfg, translator=object(), runtime=runtime).run(root)
+    assert batch.exit_code == 0 and not (root / "old.txt").exists()
+    assert custom.read_text() == settings
+    assert all(path.read_bytes() == b"active" for path in resources)

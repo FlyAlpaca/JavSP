@@ -10,7 +10,7 @@ from typing import Literal
 import yaml
 from confz import BaseConfig, DataSource, EnvSource, FileSource
 from confz.exceptions import UpdateException
-from pydantic import ByteSize, Field, NonNegativeInt, PositiveInt, field_validator, model_validator
+from pydantic import ByteSize, Field, NonNegativeInt, PositiveInt, PrivateAttr, field_validator, model_validator
 from pydantic_core import Url
 from pydantic_extra_types.pendulum_dt import Duration
 
@@ -250,7 +250,7 @@ def _find_user_config() -> str | None:
     return None
 
 
-def get_config_source(argv=None):
+def _config_sources(argv=None):
     """显式构建默认、用户、环境与 CLI 配置源，每次调用互相独立。"""
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = ArgumentParser(prog="JavSP", description="使用 R18.dev 本地数据库的影片元数据整理工具",
@@ -283,18 +283,26 @@ def get_config_source(argv=None):
             raise ConfigLoadError(f"配置覆盖路径冲突: {argument}")
         target[parts[-1]] = value
     sources.append(DataSource(data=overrides))
-    return sources
+    return sources, Path(user_config).absolute() if user_config is not None else None
+
+
+def get_config_source(argv=None):
+    return _config_sources(argv)[0]
 
 
 def load_config(argv=None):
     """入口调用的配置加载器；导入配置模型不会读取文件或解析 CLI。"""
     try:
-        return Cfg(config_sources=get_config_source(argv))
+        sources, path = _config_sources(argv)
+        cfg = Cfg(config_sources=sources)
+        return cfg.model_copy(update={"_config_path": path})
     except UpdateException as error:
         raise ConfigLoadError("配置覆盖路径与已有字段类型冲突") from error
 
 
 class Cfg(_Config):
+    # 仅记录实际加载位置以保护文件，不是可配置项。
+    _config_path: Path | None = PrivateAttr(default=None)
     concurrency: Concurrency = Field(default_factory=Concurrency)
     scanner: Scanner
     network: Network
