@@ -36,7 +36,7 @@ JavSP 识别本地影片、汇总元数据并生成媒体库产物。运行交�
 - Python 范围、依赖、构建及 Ruff 配置以 [pyproject.toml](pyproject.toml) 为准，依赖解析以 `uv.lock` 为准。
 - 在仓库根目录使用 `uv` 和项目虚拟环境，不假设系统 `python` 已安装项目依赖。
 - 环境准备：`uv sync --locked --extra dev`。不要为修复环境问题随意修改锁文件或全局 Python 环境。
-- 遵循现有类型、命名、导入、日志和异常处理风格；Ruff 当前使用 Python 3.11 语法目标及 130 字符行宽。
+- 遵循现有类型、命名、导入、日志和异常处理风格。Docker、开发、测试和 Ruff 语法目标统一使用 Python 3.14，行宽为 130 字符。
 - 修改依赖声明时同步更新锁文件并检查差异；普通代码或文档任务不顺带更新依赖。
 - 配置变更同步模型、默认配置、校验、测试和使用说明；保留既定配置优先级，变更时说明兼容影响。
 - 修改冻结配置对象时使用现有的复制更新方式，例如 `model_copy(update=...)`，不要绕过冻结约束。
@@ -106,7 +106,7 @@ uv run --locked --extra dev python tools/check_dist.py dist
 - R18.dev 本地库是唯一影片元数据来源且始终启用；不恢复在线站点抓取器、站点选择或启停开关。
 - 元数据规则使用 `r18dev.required_keys/normalize_actress_name/respect_source_id`；旧抓取配置只忽略并提醒，不继承旧值。
 - 数据库、演员映射、模型与图片仍可联网下载；离线测试通过不等于远端资源下载验证通过。
-- CI 的实际命令和 Python 矩阵见 [测试工作流](.github/workflows/tests.yml)；本地通过不等于远端 CI 通过。
+- CI 的实际命令见[测试工作流](.github/workflows/tests.yml)，本地通过不等于远端 CI 通过。
 - 本地未执行的 Docker 构建、其他平台测试或在线验证，应在交付中明确标注，不推断为成功。
 
 ## 提交规则

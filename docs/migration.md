@@ -47,4 +47,4 @@ r18dev:
   respect_source_id: true
 ```
 
-本地 Python 环境仅用于开发和测试。内部接口迁移及安装元数据刷新见[开发指南](development.md)。
+Docker 用户无需调整宿主机的 Python 环境。本地开发和测试统一使用 Python 3.14，旧环境可在仓库根目录运行 `uv sync --locked --extra dev` 重新同步。内部接口迁移及安装元数据刷新见[开发指南](development.md)。

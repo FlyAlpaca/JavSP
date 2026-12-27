@@ -20,7 +20,7 @@
 | `docs/` | 开发文档 |
 
 `pyproject.toml` 管理依赖、wheel/sdist 构建及检查配置，`uv.lock` 锁定依赖。
-运行产物仅为 Docker 镜像；本地 Python 环境只用于开发和测试。
+项目通过 Docker 镜像运行。镜像构建、运行和本地开发测试统一使用 Python 3.14.x。
 `config_default.yml` 是随包发布的默认配置；用户的 `config.yml` 放在运行目录。
 
 ## 2.0 流水线
@@ -164,7 +164,7 @@ Windows 名称按 UTF-16 单元计数。`length_by_byte` 只控制配置预算�
 
 ## 环境与本地检查
 
-在仓库根目录执行：
+在仓库根目录使用 uv 同步 Python 3.14 虚拟环境并执行检查。使用 direnv 时，`.envrc` 只激活仓库内的 Python 3.14 `.venv`。
 
 ```bash
 uv sync --locked --extra dev
@@ -175,8 +175,8 @@ uv build
 
 默认运行离线单元测试。也可显式运行 `pytest tests/unit`。
 
-GitHub Actions 的 `Tests` 工作流在分支推送及 PR 时运行 Python 3.11、3.14 的 Ruff 检查和全部离线单元测试，
-使用 `uv.lock` 锁定依赖。Docker 发布工作流（标签推送及手动发布）复用同一测试工作流；
+GitHub Actions 的 `Tests` 工作流在分支推送及 PR 时使用 Python 3.14 和 `uv.lock`，执行 Ruff、全部离线单元测试和构建产物检查。
+Docker 发布工作流（标签推送及手动发布）复用同一测试工作流，
 全部检查通过后才允许构建和推送镜像。若需限制 PR 合并，仓库管理员还需在分支保护中将测试检查设为必需。
 
 ## 维护工具
