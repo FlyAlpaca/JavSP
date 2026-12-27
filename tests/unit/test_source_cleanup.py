@@ -45,7 +45,8 @@ def committed_batch(movie, destination):
         moved.append((file, str(target)))
     movie.save_dir = str(destination)
     movie.files = [target for _, target in moved]
-    return BatchResult(1, jobs=[JobResult(movie, OutputResult(movie, moved))])
+    stamps = {target: transaction._stamp(target) for _, target in moved}
+    return BatchResult(1, jobs=[JobResult(movie, OutputResult(movie, moved, moved_stamps=stamps))])
 
 
 @pytest.mark.parametrize("name", [".actor", ".actors", ".private"])
@@ -619,3 +620,47 @@ def test_change_in_earlier_directory_during_staging_restores_all_siblings(scene,
     assert (directories[0] / "new.mp4").read_bytes() == b"new"
     assert all(path.read_bytes() == content for path, content in originals.items())
     assert batch.warnings and not batch.aborted and not list(root.glob(".javsp-*"))
+
+
+@pytest.mark.parametrize("replace_with_link", [False, True])
+def test_rollback_never_restores_into_replaced_directory(scene, tmp_path, monkeypatch, replace_with_link):
+    cfg, root, folder = empty_scene(scene)
+    cleanup = SourceCleanup(root, cfg, ScanResult())
+    move = transaction.FileTransaction.move
+    replaced = tmp_path / "other"
+    replaced.mkdir()
+    staged = []
+
+    def replace_parent(tx, operation):
+        move(tx, operation)
+        staged.append(Path(operation.target))
+        folder.rename(tmp_path / "original")
+        if replace_with_link:
+            folder.symlink_to(replaced, target_is_directory=True)
+        else:
+            folder.mkdir()
+        raise OSError("interrupted after staging")
+
+    monkeypatch.setattr(transaction.FileTransaction, "move", replace_parent)
+    batch = BatchResult(0)
+    cleanup.run(batch)
+    assert batch.aborted and not batch.error.recovered and batch.error.stage == Stage.CLEANUP
+    assert not list(folder.iterdir()) and staged[0].is_file()
+    assert (staged[0].parent / "recovery.json").is_file()
+
+
+def test_cleanup_rejects_same_size_target_swap_after_commit(scene, tmp_path):
+    from javsp.publish.output import OutputExecutor
+
+    cfg, root, folder, movie = scene
+    cleanup = SourceCleanup(root, cfg, ScanResult(movies=[movie]))
+    movie.save_dir, movie.basename = str(tmp_path / "dest"), "movie"
+    result = OutputExecutor(cfg, cleanup_empty_dirs=False).execute_files(movie)
+    target = Path(result.movie.files[0])
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"other")
+    replacement.replace(target)
+    batch = BatchResult(1, jobs=[JobResult(result.movie, result)])
+    cleanup.run(batch)
+    assert batch.warnings and (folder / "notes.txt").read_bytes() == b"notes"
+    assert target.read_bytes() == b"other"

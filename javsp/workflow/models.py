@@ -56,6 +56,7 @@ class OutputResult:
     artifacts: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     skipped_files: list[str] = field(default_factory=list)
+    moved_stamps: dict[str, tuple] = field(default_factory=dict)
 
 
 @dataclass

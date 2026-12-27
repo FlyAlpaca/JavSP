@@ -40,6 +40,7 @@ class SourceCleanup:
         self.protected = set()
         self.protected_parents = set()
         self.snapshot = _Tree()
+        self.moved_stamps = {}
         self.warnings = []
         self.source_files = {Path(os.path.abspath(source)) for movie in scan.movies for source in movie.files}
         self.output_prefix = self._output_prefix(cfg.summarizer.path.output_folder_pattern)
@@ -195,7 +196,7 @@ class SourceCleanup:
             target = moved[source]
             target_stamp = _stamp(target)
             if (os.path.lexists(source) or target_stamp is None or not stat.S_ISREG(target_stamp[2])
-                    or target_stamp[3] != source_stamp[3]):
+                    or target_stamp[3] != source_stamp[3] or target_stamp != self.moved_stamps.get(target)):
                 raise _UnsafeCleanup(f"无法确认文件转移结果: {source} -> {target}")
             targets[target] = target_stamp
         current = self._inventory(path)
@@ -228,10 +229,7 @@ class SourceCleanup:
             for entry in tx.entries:
                 tx.check(entry.target, entry.stamp)
         except BaseException as cause:
-            errors = tx.rollback()
-            if errors:
-                paths = tx.preserve(cause, errors)
-                raise RecoveryError(cause, errors, paths) from cause
+            tx.recover(cause)
             self.warnings.extend(tx.cleanup())
             raise
 
@@ -267,6 +265,7 @@ class SourceCleanup:
                 for source, target in job.output.moved_files:
                     destination = Path(os.path.abspath(target))
                     moved[Path(os.path.abspath(source))] = destination
+                    self.moved_stamps[destination] = job.output.moved_stamps.get(target)
                     self._protect(destination)
         for source in self.source_files - moved.keys():
             self._protect(source.parent)

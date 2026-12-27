@@ -2,6 +2,8 @@
 
 import logging
 import os
+import stat
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from javsp.publish.media import (
 from javsp.publish.naming import validate_output_paths
 from javsp.publish.nfo import write_nfo
 from javsp.publish.planner import OutputPlan, _file_operations, _snapshot, _validate_targets
-from javsp.publish.transaction import FileTransaction, RecoveryError, _key, _stamp
+from javsp.publish.transaction import FileTransaction, _key, _stamp
 from javsp.workflow.models import OutputResult, Stage, StageEvent
 
 logger = logging.getLogger(__name__)
@@ -112,8 +114,6 @@ class OutputExecutor:
                 etree.parse(staged)
             elif not valid_pic(staged):
                 raise ValueError(f"产物图片校验失败: {target}")
-            if os.path.lexists(target) and (not os.path.isfile(target) or os.path.islink(target)):
-                raise ValueError(f"产物目标不是普通文件: {target}")
         # 保留下载获胜封面的实际来源。
         source = movie.info._cover_sources.get(movie.info.cover)
         if not source and dmm:
@@ -124,7 +124,13 @@ class OutputExecutor:
             movie.info.field_sources = dict(movie.info.field_sources or {}, cover=source)
         elif movie.info.cover != plan.movie.info.cover and movie.info.field_sources:
             movie.info.field_sources.pop("cover", None)
-        return movie, [(staged, target, _stamp(target)) for staged, target in artifacts], warnings
+        # 同批次其他影片可能正在替换旧文件。必须等待其提交或回滚完成后再采集快照。
+        with self.resources.output_lock if self.resources else nullcontext():
+            targets = [(staged, target, _stamp(target)) for staged, target in artifacts]
+            for _, target, stamp in targets:
+                if stamp and not stat.S_ISREG(stamp[2]):
+                    raise ValueError(f"产物目标不是普通文件: {target}")
+            return movie, targets, warnings
 
     def execute_files(self, movie, hardlink=False):
         planned = _snapshot(movie)
@@ -134,12 +140,9 @@ class OutputExecutor:
     def _recover(self, prepared, cause):
         failed_stage = self.stage
         self._emit(prepared.movie, Stage.ROLLBACK)
-        errors = prepared.transaction.rollback()
         self.stage = failed_stage
         prepared.finished = True
-        if errors:
-            paths = prepared.transaction.preserve(cause, errors)
-            raise RecoveryError(cause, errors, paths) from cause
+        prepared.transaction.recover(cause)
         for warning in prepared.transaction.cleanup(remove_dirs=True):
             logger.warning(warning)
 
@@ -189,32 +192,35 @@ class OutputExecutor:
         plan, movie, tx = prepared.plan, prepared.movie, prepared.transaction
         artifacts, warnings = prepared.artifacts, prepared.warnings
         self.committed_result = None
-        try:
-            if self.resources:
-                self.resources.check()
-            moved = [(op.source, op.target) for op in plan.operations if not op.skip]
-            if moved:
-                movie.files = [op.target for op in plan.operations if not op.skip and op.source in plan.movie.files]
-            self._emit(movie, Stage.COMMIT)
-            for operation in plan.operations:
-                if not operation.skip:
-                    tx.check(operation.source, operation.source_stamp)
-                    if os.path.lexists(operation.target):
-                        raise FileExistsError(f"File exists: {operation.target}")
-            for _, target, stamp in artifacts:
-                tx.check(target, stamp)
-            for operation in plan.operations:
-                if not operation.skip:
-                    tx.move(operation)
-            for staged, target, stamp in artifacts:
-                tx.publish(staged, target, stamp)
-            self.committed_result = OutputResult(
-                movie, moved, [target for _, target, _ in artifacts], warnings,
-                [op.source for op in plan.operations if op.skip],
-            )
-        except BaseException as cause:
-            self._recover(prepared, cause)
-            raise
+        with ExitStack() as locks:
+            try:
+                if self.resources:
+                    self.resources.check()
+                moved = [(op.source, op.target) for op in plan.operations if not op.skip]
+                if moved:
+                    movie.files = [op.target for op in plan.operations if not op.skip and op.source in plan.movie.files]
+                self._emit(movie, Stage.COMMIT)
+                if self.resources:
+                    locks.enter_context(self.resources.output_lock)
+                for operation in plan.operations:
+                    if not operation.skip:
+                        tx.check(operation.source, operation.source_stamp)
+                        if os.path.lexists(operation.target):
+                            raise FileExistsError(f"File exists: {operation.target}")
+                for _, target, stamp in artifacts:
+                    tx.check(target, stamp)
+                for operation in plan.operations:
+                    if not operation.skip:
+                        tx.move(operation)
+                for staged, target, stamp in artifacts:
+                    tx.publish(staged, target, stamp)
+                self.committed_result = OutputResult(
+                    movie, moved, [target for _, target, _ in artifacts], warnings,
+                    [op.source for op in plan.operations if op.skip], moved_stamps=tx.verify(),
+                )
+            except BaseException as cause:
+                self._recover(prepared, cause)
+                raise
         prepared.finished = True
         # 到这里整片已提交；清理/日志错误不能再把已提交任务误判为可回滚。
         cleanup_warnings = tx.cleanup()

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,6 +91,45 @@ class FileTransaction:
         self.entries: list[_Entry] = []
         self.workspaces: dict[str, str] = {}
         self.created_dirs: list[str] = []
+        self.directory_stamps: dict[str, tuple] = {}
+
+    def _guard_directory(self, directory, *, record=False):
+        """只在正向转移时登记新目录，回滚时必须逐级匹配既有身份。"""
+        directory = Path(os.path.abspath(directory))
+        # 同目录的后续文件复用已登记的祖先。恢复时始终从根开始逐级检查。
+        parents = (directory,)
+        if not record or str(directory) not in self.directory_stamps:
+            parents = (*reversed(directory.parents), directory)
+        for parent in parents:
+            key = str(parent)
+            current = _stamp(parent)
+            if current is None or not stat.S_ISDIR(current[2]):
+                raise OSError(f"目录消失或不是普通目录: {parent}")
+            if record:
+                self.directory_stamps.setdefault(key, current[:3])
+            if current[:3] != self.directory_stamps.get(key):
+                raise OSError(f"文件所在目录已被替换: {parent}")
+
+    def _guard(self, *paths, record=False):
+        for directory in dict.fromkeys(Path(path).parent for path in paths if path):
+            self._guard_directory(directory, record=record)
+
+    def verify(self):
+        """整片提交前复核全部已发布文件，返回用于批次清理的转移凭证。"""
+        moved = {}
+        for directory, expected in self.directory_stamps.items():
+            current = _stamp(directory)
+            if current is None or current[:3] != expected:
+                raise OSError(f"文件所在目录已被替换: {directory}")
+        for entry in self.entries:
+            self.check(entry.target, entry.stamp)
+            if entry.source:
+                if entry.hardlink:
+                    self.check(entry.source, entry.source_stamp)
+                elif os.path.lexists(entry.source):
+                    raise OSError(f"源路径重新出现: {entry.source}")
+                moved[entry.target] = entry.stamp
+        return moved
 
     def temp(self, target, suffix=""):
         parent = Path(target).parent
@@ -100,6 +140,7 @@ class FileTransaction:
         key = str(parent)
         if key not in self.workspaces:
             self.workspaces[key] = tempfile.mkdtemp(prefix=".javsp-", dir=parent)
+            self._guard_directory(self.workspaces[key], record=True)
         fd, path = tempfile.mkstemp(dir=self.workspaces[key], suffix=suffix)
         os.close(fd)
         return path
@@ -140,6 +181,7 @@ class FileTransaction:
         if os.path.lexists(operation.target):
             raise FileExistsError(f"File exists: {operation.target}")
         self.mkdir(Path(operation.target).parent)
+        self._guard(operation.source, operation.target, record=True)
         entry = _Entry(operation.target, operation.source, hardlink=operation.hardlink,
                        source_stamp=operation.source_stamp, incoming_stamp=operation.source_stamp)
         self.entries.append(entry)
@@ -177,6 +219,7 @@ class FileTransaction:
     def publish(self, staged, target, expected):
         self.check(target, expected)
         self.mkdir(Path(target).parent)
+        self._guard(target, staged, record=True)
         entry = _Entry(target, incoming_stamp=_stamp(staged))
         self.entries.append(entry)
         if expected is not None:
@@ -214,6 +257,7 @@ class FileTransaction:
         errors = []
         for entry in reversed(self.entries):
             try:
+                self._guard(entry.source, entry.target, entry.backup)
                 self._reconcile(entry)
                 if entry.installed:
                     self.check(entry.target, entry.stamp)
@@ -234,6 +278,7 @@ class FileTransaction:
                                 raise OSError(f"回滚复制大小校验失败: {entry.source}")
                             if os.path.lexists(entry.source):
                                 raise FileExistsError(f"回滚源路径已存在: {entry.source}")
+                            self._guard(entry.source, entry.target, staged)
                             _rename_new(staged, entry.source)
                             self.check(entry.target, entry.stamp)
                             _verified_stamp(entry.source, staged_stamp)
@@ -250,6 +295,7 @@ class FileTransaction:
                     self.check(entry.backup, entry.backup_stamp)
                     if os.path.lexists(entry.target):
                         raise FileExistsError(f"回滚目标路径已存在: {entry.target}")
+                    self._guard(entry.backup, entry.target)
                     _rename_new(entry.backup, entry.target)
                     _verified_stamp(entry.target, entry.backup_stamp)
                     entry.backup = None
@@ -258,32 +304,52 @@ class FileTransaction:
                 errors.append(f"{entry.target} -> {entry.source or entry.backup}: {error}")
         return errors
 
+    def recover(self, cause):
+        """恢复不完整始终升级为 RecoveryError，写清单失败不能解除批次中断。"""
+        try:
+            errors = self.rollback()
+        except BaseException as error:
+            errors = [f"回滚过程被中断: {error!r}"]
+        if errors:
+            try:
+                paths = self.preserve(cause, errors)
+            except BaseException as error:
+                errors.append(f"无法保存恢复清单: {error!r}")
+                paths = list(self.workspaces.values())
+            raise RecoveryError(cause, errors, paths) from cause
+
     def preserve(self, cause, errors):
         paths = list(self.workspaces.values())
         if not paths and self.entries:
             self.temp(self.entries[0].target)
             paths = list(self.workspaces.values())
         payload = {"cause": repr(cause), "errors": errors, "entries": [vars(entry) for entry in self.entries],
-                   "created_dirs": self.created_dirs, "workspaces": paths}
+                   "created_dirs": self.created_dirs, "workspaces": paths, "directories": self.directory_stamps}
         for workspace in paths:
             try:
                 path = os.path.join(workspace, "recovery.json")
-                with open(path, "w", encoding="utf-8") as stream:
-                    json.dump(payload, stream, ensure_ascii=False, indent=2)
-            except OSError as error:
-                logger.error(f"无法写入恢复清单 {workspace}: {error}")
+                self._guard(path)
+                # 使用 ASCII 转义保留 POSIX 文件名中的 surrogateescape 字符。
+                with tempfile.NamedTemporaryFile(mode="w", dir=workspace, encoding="utf-8", delete=False) as stream:
+                    json.dump(payload, stream, ensure_ascii=True, indent=2)
+                _rename_new(stream.name, path)
+            except Exception as error:
+                errors.append(f"无法写入恢复清单 {workspace}: {error}")
+                logger.error(errors[-1])
         return paths
 
     def cleanup(self, remove_dirs=False):
         warnings = []
         for path in self.workspaces.values():
             try:
+                self._guard_directory(path)
                 shutil.rmtree(path)
             except OSError as error:
                 warnings.append(f"清理临时目录失败，保留路径 {path}: {error}")
         if remove_dirs:
             for path in reversed(self.created_dirs):
                 try:
+                    self._guard_directory(path)
                     os.rmdir(path)
                 except OSError:
                     pass

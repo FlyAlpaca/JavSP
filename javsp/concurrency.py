@@ -56,6 +56,7 @@ class BatchResources:
     def __init__(self, cfg):
         self.stopped = threading.Event()
         self.images = ThreadPoolExecutor(max_workers=cfg.concurrency.images, thread_name_prefix="image")
+        self.output_lock = threading.Lock()
         self._fanart_lock = threading.Lock()
         self._next_fanart = 0.0
         self.translation_slots = threading.BoundedSemaphore(cfg.translator.runtime.parallel)

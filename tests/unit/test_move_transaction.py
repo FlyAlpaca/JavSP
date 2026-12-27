@@ -184,3 +184,53 @@ def test_conflicting_external_link_to_source_is_not_rolled_back(scene, monkeypat
     with pytest.raises(FileExistsError):
         OutputExecutor(load_config()).execute_files(movie, hardlink=hardlink)
     assert (dst / "renamed-CD1.mp4").samefile(movie.files[0])
+
+
+def test_final_check_detects_same_size_replacement_of_earlier_disc(scene, monkeypatch):
+    movie, src, dst = scene
+    move = transaction.FileTransaction.move
+
+    def swap(tx, op):
+        move(tx, op)
+        if op.source == movie.files[1]:
+            replacement = dst / "other"
+            replacement.write_bytes(b"X")
+            replacement.replace(dst / "renamed-CD1.mp4")
+
+    monkeypatch.setattr(transaction.FileTransaction, "move", swap)
+    with pytest.raises(transaction.RecoveryError) as error:
+        OutputExecutor(load_config()).execute_files(movie)
+    assert (dst / "renamed-CD1.mp4").read_bytes() == b"X"
+    assert (src / "ABC-123-CD2.mp4").read_bytes() == bytes([1])
+    assert (Path(error.value.paths[0]) / "recovery.json").is_file()
+
+
+@pytest.mark.parametrize("failure", ["encoding", "write", "workspace"])
+def test_incomplete_rollback_cannot_be_masked_by_recovery_manifest_errors(scene, monkeypatch, failure):
+    movie, src, dst = scene
+    original = transaction._rename_new
+
+    def fail(source, target):
+        if source == movie.files[1]:
+            raise OSError("second disc failed")
+        if Path(source) == dst / "renamed-CD1.mp4":
+            raise OSError("rollback failed " + chr(0xdcff))
+        original(source, target)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("no space left")
+
+    monkeypatch.setattr(transaction, "_rename_new", fail)
+    if failure == "workspace":
+        monkeypatch.setattr(transaction.tempfile, "mkdtemp", unavailable)
+    elif failure == "write":
+        monkeypatch.setattr(transaction.json, "dump", unavailable)
+    with pytest.raises(transaction.RecoveryError, match="rollback failed") as error:
+        OutputExecutor(load_config()).execute_files(movie)
+    assert "second disc failed" in str(error.value.cause)
+    assert (dst / "renamed-CD1.mp4").read_bytes() == bytes([0])
+    if failure == "encoding":
+        manifest = Path(error.value.paths[0]) / "recovery.json"
+        assert chr(0xdcff) in json.loads(manifest.read_text(encoding="utf-8"))["errors"][0]
+    else:
+        assert "no space left" in str(error.value)
