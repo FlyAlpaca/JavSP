@@ -24,7 +24,13 @@ def cache_lock(path: Path) -> Iterator[None]:
             path.parent.mkdir(parents=True, exist_ok=True)
             # 等待中的进程可能已经打开此文件，不能在解锁时删除并重建它。
             lock_path = path.with_name(f".javsp-{path.name}.lock")
-            lock = stack.enter_context(lock_path.open("a+b"))
+            try:
+                lock = stack.enter_context(lock_path.open("a+b"))
+            except PermissionError:
+                if os.name == "nt":
+                    raise
+                # Linux 本地 flock 允许对其他 UID 创建的只读锁文件取得排他锁。
+                lock = stack.enter_context(lock_path.open("rb"))
             if os.name == "nt":
                 lock.seek(0)
                 while True:

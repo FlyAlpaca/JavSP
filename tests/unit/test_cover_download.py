@@ -332,3 +332,21 @@ def test_dmm_with_only_thumbnail_tries_large_candidates_if_enabled(tmp_path, mon
     found, _ = media.download_cover([thumb], str(tmp_path / "image.jpg"), [] if highres else None, cfg=cover_config)
     assert calls == ([high, large] if highres else [thumb])
     assert found == calls[-1]
+
+
+@pytest.mark.parametrize("attempts", [0, 1, 3])
+@pytest.mark.parametrize("error", [requests.Timeout, requests.HTTPError])
+def test_same_full_cover_address_shares_attempts_across_groups(tmp_path, monkeypatch, cover_config, attempts, error):
+    calls = []
+    url = "https://example.test/only-full.jpg"
+
+    def fail(address, *args, **kwargs):
+        calls.append(address)
+        raise error("unavailable")
+
+    cover_config.network.retry = attempts
+    monkeypatch.setattr(media, "download", fail)
+    found, _ = media.download_cover([url], str(tmp_path / "image.jpg"), [url], cfg=cover_config)
+    assert found is None
+    assert calls == [url] * max(1, attempts)
+    assert not list(tmp_path.iterdir())

@@ -166,6 +166,9 @@ def wasabi_server(monkeypatch):
                 self.send_response(412)
                 self.end_headers()
                 return
+            if requested and getattr(state, "reject_range", False):
+                self.send_error(416)
+                return
             match = re.fullmatch(r"bytes=(\d+)-(\d+)", requested or "")
             if match and not state.ignore_range and not (state.probe_ignored and requested == "bytes=0-0"):
                 start, end = map(int, match.groups())
@@ -632,7 +635,7 @@ def test_database_single_connection_resume(tmp_path, wasabi_server, monkeypatch)
     assert not list(tmp_path.glob("*.part*"))
 
 
-@pytest.mark.parametrize("mode", ["ignore_range", "bad_range"])
+@pytest.mark.parametrize("mode", ["ignore_range", "bad_range", "reject_range"])
 def test_database_range_fallback(tmp_path, wasabi_server, mode, monkeypatch):
     monkeypatch.setattr("javsp.download.PART_SIZE", 256)
     session = Session(url("2026-10-06"), dump())
@@ -839,3 +842,36 @@ def test_database_cleanup_errors_do_not_replace_update_outcome(tmp_path, monkeyp
         assert "数据库更新失败" not in caplog.text
     else:
         assert "无法移除 .tmp" in caplog.text and "数据库更新失败" in caplog.text
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX 权限位")
+def test_database_publication_keeps_existing_mode_and_respects_sqlite_defaults(tmp_path):
+    reference = tmp_path / "reference.sqlite"
+    sqlite3.connect(reference).close()
+    path = tmp_path / "r18dev.sqlite"
+    prepare_database(path, session=Session(url("2026-10-06"), dump("初版")))
+    assert path.stat().st_mode & 0o777 == reference.stat().st_mode & 0o777
+    path.chmod(0o640)
+    expire_database(path)
+    prepare_database(path, session=Session(url("2026-10-13"), dump("新版")))
+    assert lookup(path, Movie("ABC-123")).title == "新版"
+    assert path.stat().st_mode & 0o777 == 0o640
+    assert not list(tmp_path.glob(".javsp-*.tmp"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX 权限位")
+def test_database_mode_failure_prevents_replacement(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "r18dev.sqlite"
+    prepare_database(path, session=Session(url("2026-10-06"), dump("旧版")))
+    path.chmod(0o640)
+    expire_database(path)
+    before = path.read_bytes()
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("无法继承数据库权限")
+
+    monkeypatch.setattr(Path, "chmod", refuse)
+    assert prepare_database(path, session=Session(url("2026-10-13"), dump("新版"))) == path
+    assert path.read_bytes() == before
+    assert "无法继承数据库权限" in caplog.text
+    assert not list(tmp_path.glob(".javsp-*.tmp"))

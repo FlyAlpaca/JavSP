@@ -3,10 +3,12 @@
 import hashlib
 import logging
 import multiprocessing
+import os
 import re
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -16,7 +18,7 @@ import requests
 from javsp.cache_lock import cache_lock
 from javsp.config import Translator, load_config
 from javsp.datatype import MovieInfo
-from javsp.download import DownloadProgress
+from javsp.download import DownloadProgress, DownloadSpec, ObjectChanged, download_file, parts
 from javsp.translate import (
     MODELS,
     LocalTranslator,
@@ -112,6 +114,9 @@ def model_server(small_model, monkeypatch):
         def do_GET(self):
             requested = self.headers.get("Range")
             state.requests.append(requested)
+            if requested and getattr(state, "reject", None) == ("probe" if requested == "bytes=0-0" else "range"):
+                self.send_error(416)
+                return
             data = b"X" * len(content) if state.corrupted else content
             match = re.fullmatch(r"bytes=(\d+)-(\d+)", requested or "")
             if match and not state.ignore_range and not (state.probe_ignored and requested == "bytes=0-0"):
@@ -429,3 +434,76 @@ def test_field_prompts_and_invalid_output():
     session.post.return_value.json.return_value["choices"][0]["finish_reason"] = "length"
     with pytest.raises(TranslateError, match="截断"):
         runtime.translate("日本語", "title")
+
+
+@pytest.mark.parametrize("phase", ["probe", "segment", "resume"])
+def test_model_retries_full_get_on_http_416(tmp_path, small_model, model_server, caplog, phase):
+    spec, content = small_model
+    model_server.reject = "probe" if phase == "probe" else "range"
+    if phase == "resume":
+        model_server.probe_ignored = True
+        (tmp_path / f".{spec.filename}.{spec.sha256}.single.part").write_bytes(content[:64])
+    assert ensure_model(Translator(model_dir=tmp_path)).read_bytes() == content
+    assert model_server.requests[-1] is None
+    if phase == "resume":
+        assert f"bytes=64-{len(content) - 1}" in model_server.requests
+    assert "416" in caplog.text
+    assert not list(tmp_path.glob("*.part*"))
+
+
+@pytest.mark.parametrize("single_offset", [0, 512])
+def test_fallback_or_resume_avoids_third_copy(tmp_path, small_model, model_server, single_offset):
+    spec, content = small_model
+    download = DownloadSpec(spec.url, spec.size, tmp_path / "mock-model", part_size=256)
+    for start, end, part in parts(download)[:-1]:
+        part.write_bytes(content[start:end + 1])
+    if single_offset:
+        (tmp_path / "mock-model.single.part").write_bytes(content[:single_offset])
+    else:
+        model_server.ignore_range = True
+    with requests.Session() as client:
+        result = download_file(download, client=client, options={}, label="模型", logger=logging.getLogger(__name__))
+    assert result.read_bytes() == content
+    assert sum(path.stat().st_size for path in tmp_path.iterdir()) <= spec.size * 2
+    if single_offset:
+        assert f"bytes={single_offset}-{len(content) - 1}" in model_server.requests
+
+
+@pytest.mark.skipif(os.name != "posix", reason="本地 POSIX 文件系统 flock")
+def test_shared_cache_lock_stays_exclusive_with_read_only_access(tmp_path, monkeypatch):
+    import fcntl
+
+    path = tmp_path / "shared.gguf"
+    lock = tmp_path / ".javsp-shared.gguf.lock"
+    lock.touch()
+    original_open = Path.open
+
+    def read_only(file, mode="r", *args, **kwargs):
+        if file == lock and mode != "rb":
+            raise PermissionError("其他用户创建的锁文件仅可读")
+        return original_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", read_only)
+    with lock.open("rb") as observer:
+        with cache_lock(path):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(observer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(observer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("status,etag", [(412, None), (416, '"new"'), (200, '"new"')])
+def test_range_fallback_still_rejects_a_changed_object(tmp_path, status, etag):
+    spec = DownloadSpec("https://example.test/file", 5, tmp_path / "object", '"old"')
+    client = MagicMock()
+    responses = []
+    for code, version in [(416, None), (status, etag)]:
+        response = MagicMock(status_code=code, headers={"ETag": version} if version else {})
+        response.__enter__.return_value = response
+        responses.append(response)
+    # 416 本身携带冲突版本时直接终止，其余情形在回退的 GET 中检查。
+    client.get.side_effect = responses[1:] if status == 416 else responses
+    with pytest.raises(ObjectChanged):
+        download_file(spec, client=client, options={}, label="测试", logger=logging.getLogger(__name__))
+    assert client.get.call_count == (1 if status == 416 else 2)
+    assert all(call.kwargs["headers"]["If-Match"] == '"old"' for call in client.get.call_args_list)
+    assert not list(tmp_path.glob("*.assembling"))

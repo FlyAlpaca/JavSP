@@ -4,8 +4,10 @@ import gzip
 import hashlib
 import io
 import logging
+import os
 import re
 import sqlite3
+import stat
 import tempfile
 import xml.etree.ElementTree as ET
 import zlib
@@ -348,6 +350,7 @@ def _prepare_database(path, session, proxy, update_interval):
                 return path
     client = session or requests.Session()
     options = {"proxies": {"http": str(proxy), "https": str(proxy)}} if proxy is not None else {}
+    staging = None
     temporary = None
     archive = None
     download = None
@@ -368,13 +371,22 @@ def _prepare_database(path, session, proxy, update_interval):
         download = DownloadSpec(source.url, source.size, path.parent / f".r18dev-{source.dump_date}-{identity}", source.etag)
         logger.info("正在下载并导入 R18.dev 数据库: %s", source.url)
         archive = download_file(download, client=client, options=options, label="下载 R18.dev 数据库", logger=logger)
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".javsp-{path.name}-", suffix=".tmp", delete=False) as temp:
-            temporary = Path(temp.name)
+        # SQLite 在独占目录中新建库，沿用首次建库时的默认权限及进程 umask。
+        staging = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".javsp-{path.name}-", suffix=".tmp"))
+        temporary = staging / "database.sqlite.tmp"
         with gzip.open(archive, "rb") as compressed:
             with io.TextIOWrapper(compressed, encoding="utf-8") as stream:
                 _import_dump(stream, temporary, source)
         if not _valid(temporary):
             raise ValueError("R18.dev 本地数据库校验失败")
+        if os.name == "posix":
+            try:
+                mode = path.lstat().st_mode
+            except FileNotFoundError:
+                pass
+            else:
+                if stat.S_ISREG(mode):
+                    temporary.chmod(mode & 0o777)
         temporary.replace(path)
         temporary = None
         _cleanup_resource("下载分片", clear_parts, download)
@@ -404,6 +416,8 @@ def _prepare_database(path, session, proxy, update_interval):
             _cleanup_resource(archive, archive.unlink, missing_ok=True)
         if temporary is not None:
             _cleanup_resource(temporary, temporary.unlink, missing_ok=True)
+        if staging is not None:
+            _cleanup_resource(staging, staging.rmdir)
 
 
 def _url(value):

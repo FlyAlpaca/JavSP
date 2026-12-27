@@ -71,11 +71,6 @@ def _part_length(path: Path, maximum: int) -> int:
     return length
 
 
-def _range_matches(response, start: int, end: int, size: int) -> bool:
-    match = _CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
-    return response.status_code == 206 and match is not None and tuple(map(int, match.groups())) == (start, end, size)
-
-
 def _headers(spec: DownloadSpec, requested_range: str | None = None) -> dict[str, str]:
     headers = {"Accept-Encoding": "identity"}
     if requested_range is not None:
@@ -91,6 +86,17 @@ def _check_identity(response, spec: DownloadSpec) -> None:
     response.raise_for_status()
     if spec.etag is not None and response.headers.get("ETag") != spec.etag:
         raise ObjectChanged("下载响应 ETag 与对象列表不一致")
+
+
+def _check_range(response, spec: DownloadSpec, start: int, end: int) -> bool:
+    # 416 错误页可缺 ETag。回退的完整响应仍须通过身份校验。
+    if response.status_code == 416:
+        if spec.etag is not None and response.headers.get("ETag", spec.etag) != spec.etag:
+            raise ObjectChanged("下载响应 ETag 与对象列表不一致")
+        return False
+    _check_identity(response, spec)
+    match = _CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
+    return response.status_code == 206 and match is not None and tuple(map(int, match.groups())) == (start, end, spec.size)
 
 
 class DownloadProgress:
@@ -169,8 +175,7 @@ def _download_part(spec: DownloadSpec, part, client, options, progress: Download
         timeout=(30, 120),
         **options,
     ) as response:
-        _check_identity(response, spec)
-        if not _range_matches(response, start + offset, end, spec.size):
+        if not _check_range(response, spec, start + offset, end):
             raise RangeUnsupported(f"分片范围响应无效: {response.status_code} {response.headers.get('Content-Range')}")
         _save_response(response, path, end - start + 1 - offset, progress, "ab")
 
@@ -217,8 +222,10 @@ def _download_single(spec: DownloadSpec, client, options, progress: DownloadProg
         return
     requested_range = f"bytes={offset}-{spec.size - 1}" if offset else None
     with client.get(spec.url, headers=_headers(spec, requested_range), stream=True, timeout=(30, 120), **options) as response:
-        _check_identity(response, spec)
-        if offset and not _range_matches(response, offset, spec.size - 1, spec.size):
+        if not offset:
+            _check_identity(response, spec)
+        elif not _check_range(response, spec, offset, spec.size - 1):
+            progress.logger.warning("续传范围响应无效（HTTP %s），重新下载完整文件", response.status_code)
             if response.status_code == 200:
                 progress.update(-offset)
                 _save_response(response, path, spec.size, progress, "wb")
@@ -245,10 +252,16 @@ def download_file(
         raise ValueError("下载对象大小必须为正数")
     temporary = None
     with client.get(spec.url, headers=_headers(spec, "bytes=0-0"), stream=True, timeout=(30, 120), **options) as probe:
-        _check_identity(probe, spec)
-        ranged = _range_matches(probe, 0, 0, spec.size)
-        if probe.status_code == 206 and not ranged:
-            logger.warning("范围探测响应无效，回退单连接")
+        ranged = _check_range(probe, spec, 0, 0)
+        if probe.status_code in (206, 416) and not ranged:
+            logger.warning("范围探测响应无效（HTTP %s），回退单连接", probe.status_code)
+    single = Path(f"{spec.prefix}.single.part")
+    if single.is_symlink():
+        raise DownloadError("单连接下载临时文件不能是符号链接")
+    initial_single = _part_length(single, spec.size) if single.is_file() else 0
+    if initial_single:
+        # 上次回退下载尚未完成，优先续传，避免与旧分片、组装文件同时占用空间。
+        ranged = False
     if ranged:
         segments = parts(spec)
         initial = sum(_part_length(part, end - start + 1) for start, end, part in segments)
@@ -264,9 +277,8 @@ def download_file(
             logger.warning("分片下载不可用，回退单连接: %s", range_error)
             ranged = False
     if not ranged:
-        logger.debug("下载源不支持可靠分片，改用单连接")
-        single = Path(f"{spec.prefix}.single.part")
-        with DownloadProgress(spec.size, _part_length(single, spec.size), label, logger) as progress:
+        logger.debug("使用单连接下载")
+        with DownloadProgress(spec.size, initial_single, label, logger) as progress:
             _download_single(spec, client, options, progress)
 
     try:
@@ -274,10 +286,13 @@ def download_file(
             prefix=f"{spec.prefix.name}.", suffix=".assembling", dir=spec.prefix.parent, delete=False
         ) as file:
             temporary = Path(file.name)
-            sources = [part for _, _, part in parts(spec)] if ranged else [Path(f"{spec.prefix}.single.part")]
-            for source_path in sources:
-                with source_path.open("rb") as source:
-                    shutil.copyfileobj(source, file, CHUNK_SIZE)
+            if ranged:
+                for _, _, source_path in segments:
+                    with source_path.open("rb") as source:
+                        shutil.copyfileobj(source, file, CHUNK_SIZE)
+        if not ranged:
+            # 单连接文件已经完整，同目录改名移交校验，无需再复制一份。
+            single.replace(temporary)
         if temporary.stat().st_size != spec.size:
             raise DownloadError("组装文件大小与对象列表不一致")
         return temporary

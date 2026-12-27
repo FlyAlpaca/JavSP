@@ -56,10 +56,12 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
         big_covers, covers = dmm[:2], [dmm[2]]
     failed_reasons = []
     attempts = max(1, cfg.network.retry)
+    # 组内按 URL 去重，高清组退出后普通组继承每个 URL 的剩余次数。
+    attempted = {}
     temp_dir = os.path.dirname(os.path.abspath(fanart_path))
 
     def download_group(urls, highres):
-        urls = list(dict.fromkeys(urls))
+        urls = [url for url in dict.fromkeys(urls) if attempted.get(url, 0) < attempts]
         if not urls:
             return None
         stopped = threading.Event()
@@ -75,12 +77,13 @@ def download_cover(covers, fanart_path, big_covers=None, movie_id="", *, cfg, re
                     return None
                 with tempfile.NamedTemporaryFile(prefix=".javsp-cover-", dir=temp_dir, delete=False) as temp:
                     temp_path = temp.name
-                for attempt in range(attempts):
+                for attempt in range(attempted.get(url, 0), attempts):
                     if resources:
                         resources.check()
                     if stopped.is_set():
                         return None
                     try:
+                        attempted[url] = attempt + 1
                         info = download(url, temp_path, network=cfg.network)
                         if resources:
                             resources.check()

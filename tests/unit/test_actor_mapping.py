@@ -542,6 +542,9 @@ def mapping_server(monkeypatch):
                 return
             requested = self.headers.get("Range")
             state["ranges"].append(requested)
+            if requested and state.get("reject_range"):
+                self.send_error(416)
+                return
             start, end = 0, len(body) - 1
             ranged = requested and not state["ignore_range"]
             if ranged:
@@ -702,3 +705,12 @@ def test_mapping_version_change_during_download_reprobes(tmp_path, mapping_serve
     assert path.read_bytes() == XML
     assert json.loads(path.with_suffix(".json").read_text())["etag"] == '"test-v2"'
     assert not list(tmp_path.glob(".*-download-*"))
+
+
+def test_mapping_probe_416_retries_without_range(tmp_path, mapping_server, caplog):
+    mapping_server["reject_range"] = True
+    path = tmp_path / "actor-mapping.xml"
+    assert prepare_actor_mapping(path).row_count == 4
+    assert path.read_bytes() == XML
+    assert mapping_server["ranges"] == ["bytes=0-0", None]
+    assert "416" in caplog.text

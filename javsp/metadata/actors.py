@@ -275,7 +275,10 @@ def _mapping_content(path, session, headers, options):
     with session.get(MAPPING_URL, headers=request_headers, stream=True, timeout=(30, 120), **options) as response:
         if response.status_code == 304:
             return None, None
-        response.raise_for_status()
+        if response.status_code == 416:
+            logger.warning("演员映射范围探测返回 HTTP 416，回退完整下载")
+        else:
+            response.raise_for_status()
         new_etag = response.headers.get("ETag")
         if response.status_code in (200, 206) and cached_etag and new_etag == cached_etag:
             return None, None
@@ -293,6 +296,8 @@ def _mapping_content(path, session, headers, options):
         with session.get(
             MAPPING_URL, headers={**headers, "Accept-Encoding": "identity"}, stream=True, timeout=(30, 120), **options
         ) as response:
+            if response.status_code == 304:
+                return None, None
             response.raise_for_status()
             return _read_mapping_response(response), response.headers.get("ETag")
     path.parent.mkdir(parents=True, exist_ok=True)
