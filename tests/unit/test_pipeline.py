@@ -802,3 +802,35 @@ def test_configured_uppercase_extension_survives_scan_and_cleanup(scene, tmp_pat
     batch = Pipeline(Cfg.model_validate(data), translator=object()).run(source)
     assert batch.exit_code == 0 and batch.total == 2
     assert (tmp_path / "out" / "ABC-123" / "ABC-123.MP4").read_bytes() == b"ABC-123"
+
+
+@pytest.mark.parametrize("other_disc", [True, False])
+def test_small_disc_and_its_subtitles_survive_cleanup_in_another_directory(scene, other_disc):
+    cfg, source, _ = scene
+    cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"minimum_size": 4})})
+    if other_disc:
+        (source / "first").mkdir()
+        (source / "first" / "XYZ-123-CD1.mp4").write_bytes(b"main")
+    separate = source / "second"
+    separate.mkdir()
+    (separate / "XYZ-123-CD2.mp4").write_bytes(b"end")
+    (separate / "XYZ-123-CD2.chs.srt").write_text("caption")
+    result = Pipeline(cfg, translator=object()).run(source)
+    assert not result.aborted and result.warnings
+    assert (separate / "XYZ-123-CD2.mp4").read_bytes() == b"end"
+    assert (separate / "XYZ-123-CD2.chs.srt").read_text() == "caption"
+
+
+def test_parent_id_language_subtitles_follow_disc_and_unknown_tag_survives(scene, tmp_path):
+    cfg, source, _ = scene
+    folder = source / "XYZ-123"
+    folder.mkdir()
+    for disc in (1, 2):
+        (folder / f"CD0{disc}.mp4").write_bytes(b"video")
+        (folder / f"CD0{disc}.chs.srt").write_text(str(disc))
+    (folder / "CD01.unknown.srt").write_text("unresolved")
+    result = Pipeline(cfg, translator=object()).run(source)
+    assert result.exit_code == 0
+    for disc in (1, 2):
+        assert (tmp_path / "out" / "XYZ-123" / f"XYZ-123-CD{disc}.chs.srt").read_text() == str(disc)
+    assert (folder / "CD01.unknown.srt").read_text() == "unresolved"

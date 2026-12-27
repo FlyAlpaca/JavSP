@@ -59,6 +59,13 @@ class SourceCleanup:
         for path in self.protected:
             if path != self.output_prefix and path.is_relative_to(self.root) and path.exists():
                 self.warnings.append(f"保留正在使用的文件移动日志: {path}")
+        # 未进入本轮任务的分片也可能属于正片，按所在目录保留配套文件。
+        for group in (*scan.duplicates.values(), scan.protected_files):
+            for file in group:
+                parent = Path(os.path.abspath(file)).parent
+                if parent not in self.protected:
+                    self._protect(parent)
+                    self.warnings.append(f"保留重复影片或疑似分片所在目录: {parent}")
         try:
             self.root_stamp = _stamp(self.root)
             if self.root_stamp is None or not stat.S_ISDIR(self.root_stamp[2]):

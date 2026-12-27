@@ -39,9 +39,68 @@ class OutputPlan:
     generate: bool = True
 
 
+_SUBTITLE_TAGS = re.compile(
+    r"(?:\.(?:zh(?:[-_](?:cn|tw|hk|hans|hant))?|chs|cht|chi|zho|cmn|简中|繁中|简体|繁体|"
+    r"en|eng|ja|jpn|jp|ko|kor|fr|fra|de|deu|es|spa|ru|rus|forced|default|sdh|cc))+$", re.I
+)
+
+
 def _disc_key(stem: str) -> tuple[str, int] | None:
-    match = re.search(r"cd\s*(\d+)\s*$", stem, re.I)
+    match = re.search(r"(?<![a-z])(?:cd|disc|disk|part)[ ._-]*(\d+)(?:[ ._-]+(?:\d{3,4}p|[248]k))?\s*$", stem, re.I)
     return (stem[:match.start()].casefold(), int(match[1])) if match else None
+
+
+def _subtitle_matches(movie, cfg, video_suffixes, disc_suffixes):
+    """精确配对优先，重名版本或无法对应到源盘号的字幕留在原处。"""
+    parent = Path(movie.files[0]).parent
+    entries = sorted(parent.iterdir())
+    videos = set(movie.subtitle_peers)
+    videos.update(path.name for path in entries if path.suffix.lower() in cfg.scanner.filename_extensions)
+    videos.difference_update(Path(path).name for path in movie.files)
+    other_stems = {Path(name).stem.casefold() for name in videos}
+    other_discs = {key for stem in other_stems if (key := _disc_key(stem))}
+    identity = normalize_id(movie.dvdid)
+    shared = None
+    exact, fallback, uncertain = [], [], []
+    for source in entries:
+        if source.suffix.lower() not in SUB_EXTENSIONS or not source.is_file():
+            continue
+        original, tags = source.stem, ""
+        stem = original.casefold()
+        if stem not in video_suffixes and stem not in other_stems and (match := _SUBTITLE_TAGS.search(original)):
+            original, tags = original[:match.start()], match[0]
+            stem = original.casefold()
+        if stem in other_stems:
+            if stem in video_suffixes:
+                uncertain.append(source)
+            continue
+        if stem in video_suffixes:
+            exact.append((source, video_suffixes[stem] + tags))
+            continue
+        disc = _disc_key(stem)
+        if disc in other_discs:
+            uncertain.append(source)
+        elif disc in disc_suffixes:
+            fallback.append((source, disc_suffixes[disc] + tags))
+        elif disc and any(prefix == disc[0] for prefix, _ in disc_suffixes):
+            uncertain.append(source)
+        elif identity and normalize_id(get_id(original + source.suffix, cfg)) == identity:
+            if shared is None:
+                shared = any(normalize_id(get_id(name, cfg)) == identity for name in videos)
+            if shared:
+                uncertain.append(source)
+                continue
+            suffix = ""
+            if disc and (len(movie.files) > 1 or disc_suffixes):
+                candidates = [suffix for (_, number), suffix in disc_suffixes.items() if number == disc[1]]
+                if len(candidates) != 1:
+                    uncertain.append(source)
+                    continue
+                suffix = candidates[0]
+            fallback.append((source, suffix + tags))
+        elif stem.partition(".")[0] in video_suffixes:
+            uncertain.append(source)
+    return exact + fallback, uncertain
 
 
 def _file_operations(movie, cfg, hardlink):
@@ -62,22 +121,10 @@ def _file_operations(movie, cfg, hardlink):
         if disc := _disc_key(stem):
             disc_suffixes[disc] = suffix
     if cfg.summarizer.match_subtitles and movie.files:
-        identity = normalize_id(movie.dvdid)
-        parent = Path(movie.files[0]).parent
-        exact, fallback = [], []
-        for source in sorted(parent.iterdir()):
-            if source.suffix.lower() not in SUB_EXTENSIONS or not source.is_file():
-                continue
-            # 同名字幕直接沿用对应视频的目标分片号，支持由父目录识别番号的影片。
-            suffix = video_suffixes.get(source.stem.casefold())
-            if suffix is not None:
-                exact.append((source, suffix))
-            elif (disc := _disc_key(source.stem)) in disc_suffixes:
-                fallback.append((source, disc_suffixes[disc]))
-            elif identity and normalize_id(get_id(source.stem, cfg)) == identity:
-                suffix = f"-CD{disc[1]}" if len(movie.files) > 1 and disc else ""
-                fallback.append((source, suffix))
-        subtitles = exact + fallback
+        subtitles, uncertain = _subtitle_matches(movie, cfg, video_suffixes, disc_suffixes)
+        for source in uncertain:
+            warnings.append(f"字幕归属或分片号不明确，保留源文件: '{source}'")
+            operations.append(FileOperation(str(source), str(source), _stamp(source), hardlink, skip=True))
         if len(movie.files) > 1 and len(subtitles) not in (0, len(movie.files)):
             warnings.append(f"多CD视频({len(movie.files)}个)与匹配字幕({len(subtitles)}个)数量不一致，仍将一起移动")
         for source, suffix in subtitles:

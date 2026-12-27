@@ -25,7 +25,7 @@ from javsp.workflow.models import ScanResult
 logger = logging.getLogger(__name__)
 
 
-_DISC_PREFIX = re.compile(r"^(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]|$)", re.I)
+_DISC_MARKER = re.compile(r"(?<![a-z])(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]|$)", re.I)
 
 
 def _video_identity(path: str, cfg) -> tuple[str, bool]:
@@ -33,7 +33,7 @@ def _video_identity(path: str, cfg) -> tuple[str, bool]:
     folder, name = os.path.split(path)
     # CD01 既可能被解析成 CD-01，也可能只是分片名。有明确父目录番号时以后者处理。
     stem = os.path.splitext(name)[0].strip()
-    if re.fullmatch(r"(?:cd|disc|disk|part)\s*\d+(?:[ ._-]+(?:\d{3,4}p|[248]k))?", stem, re.I):
+    if re.fullmatch(r"(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]+(?:\d{3,4}p|[248]k))?", stem, re.I):
         parent_id = get_id(os.path.basename(folder), cfg)
         if parent_id:
             return parent_id, True
@@ -50,7 +50,7 @@ def _possible_parent_slice(path: str, siblings: list[str]) -> bool:
     for video in siblings:
         if os.path.dirname(video) != folder:
             continue
-        if _DISC_PREFIX.match(stem) or re.fullmatch(r"(?:(?:cd|disc|disk|part)[ ._-]*)?(?:[a-z]|\d+)", stem):
+        if _DISC_MARKER.match(stem) or re.fullmatch(r"(?:(?:cd|disc|disk|part)[ ._-]*)?(?:[a-z]|\d+)", stem):
             return True
         other = os.path.splitext(os.path.basename(video))[0].strip().lower()
         offset = len(os.path.commonprefix((stem, other)))
@@ -69,6 +69,7 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
     # 扫描所有影片文件并获取它们的番号
     dic = {}  # avid: [abspath1, abspath2...]
     small_videos = []
+    video_names = {}
     patterns = cfg.scanner.ignored_folder_name_pattern
     ignore_folder_name_pattern = re.compile("|".join(patterns)) if patterns else None
     skip_nfo = cfg.scanner.skip_nfo_dir
@@ -95,9 +96,11 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
 
         dirnames[:] = filtered_dirs
 
+        videos = []
         for file in filenames:
             ext = os.path.splitext(file)[1].lower()
             if ext in cfg.scanner.filename_extensions:
+                videos.append(file)
                 fullpath = os.path.join(dirpath, file)
                 # 忽略小于指定大小的文件
                 filesize = os.path.getsize(fullpath)
@@ -115,6 +118,8 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
                     fail.files = [fullpath]
                     result.unrecognized.append(fail)
                     logger.error(f"无法提取影片番号: '{fullpath}'")
+        if videos:
+            video_names[dirpath] = tuple(videos)
     # 多分片影片容易有文件大小低于阈值的子片，进行特殊处理
     has_avid, skipped_files = set(), []
     for path in sorted(small_videos):
@@ -124,6 +129,11 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
             continue
         if avid and not from_parent:
             has_avid.add(os.path.basename(path))
+        stem = os.path.splitext(os.path.basename(path))[0].strip()
+        part = re.fullmatch(r"(.+)[ ._-](?:[a-z]|\d{1,2})", stem, re.I)
+        if (_DISC_MARKER.search(stem) or re.fullmatch(r"[a-z]|\d{1,2}", stem, re.I)
+                or (part and (get_cid(part[1]) or get_id(part[1] + ".mp4", cfg)))):
+            result.protected_files.append(path)
         skipped_files.append(path)
     # 对于前面忽略的视频生成一个简单的提示
     result.skipped.extend(skipped_files)
@@ -202,6 +212,8 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
             # 即使初步识别为cid，也存储dvdid以供误识别时退回到dvdid模式进行抓取
             mov.dvdid = get_id(files[0], cfg)
         mov.files = files
+        # 一轮内先提交的影片可能已经移走，仍需保留它对原同名字幕的归属。
+        mov.subtitle_peers = video_names[os.path.dirname(files[0])]
         mov.data_src = src
         logger.debug(f"影片数据源类型: {avid}: {src}")
         movies.append(mov)

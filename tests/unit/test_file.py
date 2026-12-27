@@ -367,3 +367,42 @@ def test_scan_movies__mixed_case_letters(prepare_files):
     assert basenames[0] == "ABC-123-a.mp4"
     assert basenames[1] == "ABC-123-B.mp4"
     assert basenames[2] == "ABC-123-C.mp4"
+
+
+@pytest.mark.parametrize("last", ["118ipx00658-CD2 .mp4", "118ipx00658-CD2 1080p.mp4"])
+def test_small_cid_part_with_trailing_space_or_quality_is_never_skipped(tmp_path, last):
+    main, tail = tmp_path / "118ipx00658-CD1.mp4", tmp_path / last
+    touch_file_size(main, DEFAULT_SIZE)
+    tail.write_bytes(b"tail")
+    scan = Scanner(load_config()).scan(tmp_path)
+    assert not scan.skipped
+    if "1080p" in last:
+        assert scan.duplicates == {"118ipx00658": [str(main), str(tail)]}
+    else:
+        (movie,) = scan.movies
+        assert movie.files == [str(main), str(tail)] and movie.cid == "118ipx00658"
+
+
+@pytest.mark.parametrize("first", ["CD-01", "CD1"])
+def test_hyphenated_small_disc_keeps_parent_number(tmp_path, first):
+    folder = tmp_path / "ABC-123"
+    folder.mkdir()
+    main, tail = folder / f"{first}.mp4", folder / "CD-02.mp4"
+    touch_file_size(main, DEFAULT_SIZE)
+    tail.write_bytes(b"tail")
+    scan = Scanner(load_config()).scan(tmp_path)
+    assert not scan.skipped
+    if first == "CD1":
+        assert scan.duplicates == {"ABC-123": [str(main), str(tail)]}
+    else:
+        (movie,) = scan.movies
+        assert movie.files == [str(main), str(tail)] and movie.dvdid == "ABC-123"
+
+
+@pytest.mark.parametrize("name", ["ABC-123-CD2.mp4", "ABC-123-2.mp4", "ABC-123.B.mp4"])
+def test_unassigned_small_disc_is_protected_but_ad_is_not(tmp_path, name):
+    tail = tmp_path / name
+    tail.write_bytes(b"tail")
+    (tmp_path / "广告1.mp4").write_bytes(b"ad")
+    scan = Scanner(load_config()).scan(tmp_path)
+    assert scan.protected_files == [str(tail)]

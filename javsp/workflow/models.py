@@ -25,6 +25,7 @@ class ScanResult:
     unrecognized: list[Movie] = field(default_factory=list)
     duplicates: dict[str, list[str]] = field(default_factory=dict)
     skipped: list[str] = field(default_factory=list)
+    protected_files: list[str] = field(default_factory=list)
 
 
 @dataclass

@@ -5,7 +5,7 @@ import pytest
 from javsp.config import load_config
 from javsp.datatype import Movie
 from javsp.publish.output import OutputExecutor
-from javsp.scan.file import find_matching_subtitles
+from javsp.scan.file import Scanner, find_matching_subtitles
 
 DEFAULT_SIZE = 512 * 2**20  # 512 MiB
 
@@ -263,3 +263,77 @@ def test_subtitle_search_observes_new_files(tmp_path):
     target = tmp_path / 'ABC-123.srt'
     target.write_text('subtitle', encoding='utf-8')
     assert find_subtitle_in_dir(str(tmp_path), 'ABC-123', cfg=cfg) == str(target)
+
+
+@pytest.mark.parametrize("language", [".chs", ".zh-Hans", ".eng.forced"])
+def test_language_suffix_follows_parent_numbered_disc(tmp_path, language):
+    src, dst = _setup_scene(tmp_path, "CD01.mp4", f"CD01{language}.srt")
+    (src / "CD02.mp4").write_bytes(b"second")
+    (src / f"CD02{language}.srt").write_bytes(b"tail")
+    movie = Movie("ABC-123")
+    movie.files = [str(src / f"CD0{i}.mp4") for i in (1, 2)]
+    movie.save_dir, movie.basename = str(dst), "test"
+    OutputExecutor(load_config()).execute_files(movie)
+    assert (dst / f"test-CD1{language}.srt").exists()
+    assert (dst / f"test-CD2{language}.srt").read_bytes() == b"tail"
+
+
+def test_fuzzy_subtitle_uses_actual_zero_based_disc_index(tmp_path):
+    src, dst = _setup_scene(tmp_path, "ABC-123-CD0.mp4", "abc123-CD0.srt")
+    (src / "ABC-123-CD1.mp4").write_bytes(b"second")
+    (src / "abc123-CD1.srt").write_bytes(b"second")
+    (src / "abc123-CD3.srt").write_bytes(b"unknown")
+    movie = Movie("ABC-123")
+    movie.files = [str(src / f"ABC-123-CD{i}.mp4") for i in (0, 1)]
+    movie.save_dir, movie.basename = str(dst), "test"
+    result = OutputExecutor(load_config()).execute_files(movie)
+    assert (dst / "test-CD1.srt").read_bytes() == bytes(1024)
+    assert (dst / "test-CD2.srt").read_bytes() == b"second"
+    assert result.skipped_files == [str(src / "abc123-CD3.srt")]
+    assert (src / "abc123-CD3.srt").read_bytes() == b"unknown"
+
+
+@pytest.mark.parametrize("first,conflict", [("IPX-658", False), ("118ipx00658", True)])
+def test_exact_subtitle_owner_cannot_be_displaced_by_another_version(tmp_path, first, conflict):
+    src, dst = _setup_scene(tmp_path, "IPX-658.mp4")
+    touch_file_size(src / "118ipx00658.mp4", DEFAULT_SIZE)
+    exact = src / "118ipx00658.srt"
+    exact.write_bytes(b"version")
+    ambiguous = src / "ipx658.ass"
+    ambiguous.write_bytes(b"uncertain")
+    if conflict:
+        (dst / "cid.srt").write_bytes(b"existing")
+    cfg = load_config()
+    scan = Scanner(cfg).scan(src)
+    assert len(scan.movies) == 2
+    for movie in sorted(scan.movies, key=lambda m: not m.files[0].endswith(first + ".mp4")):
+        movie.save_dir, movie.basename = str(dst), "cid" if movie.cid else "dvd"
+        result = OutputExecutor(cfg).execute_files(movie)
+        assert str(ambiguous) in result.skipped_files
+    assert not (dst / "dvd.srt").exists()
+    assert ambiguous.read_bytes() == b"uncertain"
+    if conflict:
+        assert exact.read_bytes() == b"version" and (dst / "cid.srt").read_bytes() == b"existing"
+    else:
+        assert not exact.exists() and (dst / "cid.srt").read_bytes() == b"version"
+
+
+def test_missing_disc_subtitle_is_preserved_for_parent_named_movie(tmp_path):
+    src, dst = _setup_scene(tmp_path, "CD01.mp4", "CD03.chs.srt")
+    (src / "CD02.mp4").write_bytes(b"second")
+    movie = Movie("ABC-123")
+    movie.files = [str(src / f"CD0{i}.mp4") for i in (1, 2)]
+    movie.save_dir, movie.basename = str(dst), "test"
+    result = OutputExecutor(load_config()).execute_files(movie)
+    assert result.skipped_files == [str(src / "CD03.chs.srt")]
+
+
+def test_fuzzy_subtitle_uses_original_casing_for_ignored_pattern(tmp_path):
+    src, dst = _setup_scene(tmp_path, "ABC-123.mp4", "XYZ-999 abc123.srt")
+    movie = Movie("ABC-123")
+    movie.files = [str(src / "ABC-123.mp4")]
+    movie.save_dir, movie.basename = str(dst), "test"
+    cfg = load_config()
+    cfg = cfg.model_copy(update={"scanner": cfg.scanner.model_copy(update={"ignored_id_pattern": ["XYZ-999"]})})
+    OutputExecutor(cfg).execute_files(movie)
+    assert (dst / "test.srt").exists()

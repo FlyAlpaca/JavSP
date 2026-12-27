@@ -202,6 +202,7 @@ class Movie:
         self.dvdid = dvdid  # DVD ID，即通常的番号
         self.cid = cid  # DMM Content ID
         self.files = []  # 关联到此番号的所有影片文件的列表（用于管理带有多个分片的影片）
+        self.subtitle_peers: tuple[str, ...] = ()  # 扫描时同目录的视频文件名，匹配字幕时复核其归属
         self.data_src = "normal"  # 番号类型：用于本地数据库的 DVD/CID 查询
         self.info: MovieInfo = None  # 抓取到的影片信息
         self.save_dir = None  # 存放影片、封面、NFO的文件夹路径

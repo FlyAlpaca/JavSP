@@ -271,14 +271,14 @@ def _extract_id(norm: str, filepath: Path = None) -> str:
 # =============================================================================
 
 # 带分隔符的 CD 分片整体移除，紧贴 CID 的单数字 CD 编号沿用旧规则，保留其他版本后缀。
-CD_POSTFIX = re.compile(r"(?:[-_. ]cd\d{1,2}|cd\d|[-_]\w)$", re.I)
+CD_POSTFIX = re.compile(r"(?:(?:[-_. ]cd[ ._-]*\d{1,2}|cd\d)(?:[ ._-]+(?:\d{3,4}p|[248]k))?|[-_]\w)$", re.I)
 
 
 def get_cid(filepath: str) -> str:
     """尝试将给定的文件名匹配为CID（Content ID）"""
     basename = os.path.splitext(os.path.basename(filepath))[0]
     # 移除末尾可能带有的分段影片序号
-    possible = CD_POSTFIX.sub("", basename)
+    possible = CD_POSTFIX.sub("", basename.rstrip())
     # cid只由数字、小写字母和下划线组成
     match = re.match(r"^([a-z\d_]+)$", possible, re.A)
     if match:
