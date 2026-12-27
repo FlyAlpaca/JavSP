@@ -29,5 +29,14 @@ config/
 **/*.sqlite-*
 **/*.gguf
 **/*.part
+**/*.part[0-3]
+**/*.part-v2-*
+**/*.assembling
+**/*.sqlite.tmp
+**/*.sqlite.tmp-*
+**/actor-mapping.xml
+**/actor-mapping.json
+**/.actor-mapping-*
+**/config.yml
 **/.javsp-*
 **/recovery.json

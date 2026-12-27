@@ -31,7 +31,7 @@ ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
 
 # 只安装运行时依赖和项目本身（可编辑模式，不装 dev）
-RUN uv sync --no-dev
+RUN uv sync --locked --no-dev
 
 FROM python:3.14-slim AS runner
 WORKDIR /app

@@ -306,7 +306,7 @@ def process_poster(movie: Movie, cfg, folder_cover_path=None, generate_folder_co
         fanart_cropped.save(movie.poster_file)
 
     folder_cover = folder_cover_path or os.path.join(movie.save_dir, "folder.jpg")
-    # 自定义命名已使用 folder.jpg 时保留原图，避免缩略图覆盖海报或横版封面。
+    # 自定义命名已使用 folder.jpg 时保留原图，避免文件夹封面覆盖海报或横版封面。
     image_paths = {os.path.abspath(movie.poster_file), os.path.abspath(movie.fanart_file)}
     if generate_folder_cover and os.path.abspath(folder_cover) not in image_paths:
         with fanart_cropped.convert("RGB") as folder_image:

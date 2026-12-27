@@ -186,7 +186,7 @@ uv run --locked --extra dev python tools/version.py
 
 ## 构建与清理
 
-Docker 构建上下文排除测试、开发文档、虚拟环境、缓存和本地构建产物。
+Docker 构建使用 `uv sync --locked --no-dev` 安装项目，依赖声明和锁文件不一致时构建失败。构建上下文排除测试、开发文档、虚拟环境、缓存和本地构建产物。
 wheel 保留运行时资源，保留 `image/` 和默认配置的资源查找路径。
 `__pycache__/`、`.pytest_cache/`、`.ruff_cache/` 均为可重新生成的缓存，不应提交。
 
@@ -207,7 +207,7 @@ wheel 保留运行时资源，保留 `image/` 和默认配置的资源查找路�
 
 用户配置不存在时使用默认值，空文件不覆盖默认值；已发现或显式指定的配置不可读、格式错误或顶层不是映射时终止加载。
 `scanner.ignored_folder_name_pattern: []` 表示不按目录名过滤。
-源码包采用明确文件范围；数据库、模型、日志、分片和 `.javsp-*` 恢复材料不会进入交付产物或 Docker 上下文。
+源码包和 wheel 统一排除数据库、模型、日志、用户配置、分片（含旧格式和 `*.part-v2-*`）、组装文件（`*.assembling`）和 `.javsp-*` 恢复材料。静态资源目录和 Docker 构建上下文同样排除这些数据。
 构建检查同时验证 wheel 与 sdist；请对本次新建的独立输出目录运行 `tools/check_dist.py`，避免旧产物混入验证。
 
 ## 显式配置与运行上下文

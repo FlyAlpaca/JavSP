@@ -14,7 +14,9 @@ def forbidden(name):
         any(part.startswith('.javsp-') or part == '__pycache__' for part in path.parts)
         or path.name in {'config.yml', 'recovery.json', 'actor-mapping.xml', 'actor-mapping.json'}
         or any(suffix in path.name for suffix in ('.sqlite', '.gguf'))
-        or path.suffix in {'.part', '.log', '.pyc'}
+        or path.suffix in {'.part', '.assembling', '.log', '.pyc'}
+        or path.match('*.part[0-3]') or path.match('*.part-v2-*')
+        or path.name.startswith('.actor-mapping-')
         or ('javsp', 'web') == path.parts[:2]
         or path.as_posix() == 'javsp/chromium.py'
         or path.name in {'call_crawler.py', 'check_genre.py'}
@@ -30,11 +32,11 @@ def check_archive(artifact):
         with tarfile.open(artifact) as archive:
             names = {name.partition('/')[2] for name in archive.getnames()}
     required = {'config_default.yml'}
-    required.update(
-        str(path.relative_to(ROOT).as_posix())
-        for folder in ('image',) for path in (ROOT / folder).iterdir() if path.is_file()
-    )
-    required.update(path.relative_to(ROOT).as_posix() for path in (ROOT / 'javsp/metadata/data').iterdir() if path.is_file())
+    for folder in ('image', 'javsp/metadata/data'):
+        for path in (ROOT / folder).iterdir():
+            name = path.relative_to(ROOT).as_posix()
+            if path.is_file() and not forbidden(name):
+                required.add(name)
     missing = required - names
     prohibited = sorted(name for name in names if forbidden(name))
     if missing or prohibited:
