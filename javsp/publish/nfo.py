@@ -6,11 +6,36 @@ from lxml.etree import tostring
 from javsp.datatype import MovieInfo
 
 
+def nfo_tags(info: MovieInfo, cfg):
+    """供 NFO 写入与界面预览共用的分类、标签。"""
+    dic = info.get_info_dic(cfg)
+
+    def _clean_tags(items):
+        """清洗标签：去空白、过滤空值、展开逗号分隔、保持顺序去重"""
+        result = []
+        for item in items:
+            for part in str(item).split(","):
+                part = part.strip()
+                if part and part not in result:
+                    result.append(part)
+        return result
+
+    # genre 仅来自用户自定义分类配置，网站原始类别统一进入 tag
+    genre = _clean_tags(g.format(**dic) for g in cfg.summarizer.nfo.custom_genres_fields)
+    # 写入genre分类。在Jellyfin上，只有genre可以直接跳转，tag不可以
+
+    # tag 包含网站原始类别（优先使用归一化后的类别）和自定义 tag
+    site_tags = info.genre_norm if info.genre_norm else info.genre if info.genre else []
+    custom_tags = (t.format(**dic) for t in cfg.summarizer.nfo.custom_tags_fields)
+    tags = _clean_tags([*site_tags, *custom_tags])
+    # 写入tag
+    return genre, tags
+
+
 def write_nfo(info: MovieInfo, nfo_file, cfg):
     """将存储了影片信息的'info'写入到nfo文件中"""
     # NFO spec: https://kodi.wiki/view/NFO_files/Movies
     nfo = E.movie()
-    dic = info.get_info_dic(cfg)
 
     if info.nfo_title:
         nfo.append(E.title(info.nfo_title))
@@ -50,27 +75,9 @@ def write_nfo(info: MovieInfo, nfo_file, cfg):
     if info.cid:
         nfo.append(E.uniqueid(info.cid, type="cid"))
 
-    def _clean_tags(items):
-        """清洗标签：去空白、过滤空值、展开逗号分隔、保持顺序去重"""
-        result = []
-        for item in items:
-            for part in str(item).split(","):
-                part = part.strip()
-                if part and part not in result:
-                    result.append(part)
-        return result
-
-    # genre 仅来自用户自定义分类配置，网站原始类别统一进入 tag
-    genre = _clean_tags(g.format(**dic) for g in cfg.summarizer.nfo.custom_genres_fields)
-    # 写入genre分类。在Jellyfin上，只有genre可以直接跳转，tag不可以
+    genre, tags = nfo_tags(info, cfg)
     for i in genre:
         nfo.append(E.genre(i))
-
-    # tag 包含网站原始类别（优先使用归一化后的类别）和自定义 tag
-    site_tags = info.genre_norm if info.genre_norm else info.genre if info.genre else []
-    custom_tags = (t.format(**dic) for t in cfg.summarizer.nfo.custom_tags_fields)
-    tags = _clean_tags([*site_tags, *custom_tags])
-    # 写入tag
     for i in tags:
         nfo.append(E.tag(i))
 

@@ -71,6 +71,8 @@ config/r18dev.sqlite-*
 .javsp-*.lock
 .javsp-*.sqlite-*.tmp
 config/.javsp-service*
+config.yml
+.javsp-panel-*
 config/actor-mapping.xml
 config/actor-mapping.json
 config/.actor-mapping-*

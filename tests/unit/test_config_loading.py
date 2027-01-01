@@ -161,3 +161,25 @@ def test_service_settings_precedence(tmp_path, monkeypatch):
 def test_service_rejects_invalid_or_fixed_options(field, value):
     with pytest.raises(ValueError):
         load_config(["--oservice." + field, value])
+
+
+def test_only_web_port_supported(tmp_path, monkeypatch):
+    path = tmp_path / "config.yml"
+    path.write_text("web: {port: 18081}", encoding="utf-8")
+    args = ["-c", str(path)]
+    assert load_config([]).web.port == 8080
+    assert load_config(args).web.port == 18081
+    monkeypatch.setenv("JAVSP_WEB__PORT", "8888")
+    assert load_config(args).web.port == 8888
+    assert load_config([*args, "--oweb.port", "9999"]).web.port == 9999
+    for key in ["paused", "enabled", "idle_timeout"]:
+        with pytest.raises(ValueError, match=key):
+            load_config([*args, "--oweb." + key, "true"])
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "18080", "1.5", "true"])
+def test_invalid_web_port(tmp_path, port):
+    path = tmp_path / "config.yml"
+    path.write_text(f"web: {{port: {port}}}", encoding="utf-8")
+    with pytest.raises(ValueError, match="port"):
+        load_config(["-c", str(path)])

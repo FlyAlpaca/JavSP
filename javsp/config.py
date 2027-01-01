@@ -50,6 +50,17 @@ class Service(_Config):
     scan_interval: NonNegativeInt = 3600
 
 
+class Web(_Config):
+    port: int = Field(default=8080, ge=1, le=65535)
+
+    @field_validator("port", mode="before")
+    @classmethod
+    def check_port(cls, value):
+        if not re.fullmatch(r"[0-9]{1,5}", str(value)) or int(value) == 18080:
+            raise ValueError("请输入整数端口，18080 已预留给本地翻译服务")
+        return value
+
+
 class Concurrency(_Config):
     movies: PositiveInt = 3
     images: PositiveInt = 3
@@ -254,20 +265,14 @@ def _find_user_config() -> str | None:
     return None
 
 
-def _config_sources(argv=None):
-    """显式构建默认、用户、环境与 CLI 配置源，每次调用互相独立。"""
+def config_arguments(argv=None):
+    """解析实际配置路径和命令行覆盖；Web 编辑器也使用这个路径。"""
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = ArgumentParser(prog="JavSP", description="使用 R18.dev 本地数据库的影片元数据整理工具",
                             formatter_class=RawTextHelpFormatter, allow_abbrev=False)
     parser.add_argument("-c", "--config", help="使用指定的配置文件")
     args, remaining = parser.parse_known_args(argv)
-    sources = [FileSource(file=resource_path(DEFAULT_CONFIG_FILE))]
     user_config = args.config if args.config is not None else _find_user_config()
-    if user_config is not None:
-        source = _user_config_source(user_config)
-        if source is not None:
-            sources.append(source)
-    sources.append(EnvSource(prefix="JAVSP_", allow_all=True, nested_separator="__"))
     overrides = {}
     arguments = iter(remaining)
     for argument in arguments:
@@ -286,8 +291,22 @@ def _config_sources(argv=None):
         if isinstance(target.get(parts[-1]), dict):
             raise ConfigLoadError(f"配置覆盖路径冲突: {argument}")
         target[parts[-1]] = value
-    sources.append(DataSource(data=overrides))
-    return sources, Path(user_config).absolute() if user_config is not None else None
+    return Path(user_config).absolute() if user_config is not None else None, overrides
+
+
+def _sources(source, overrides):
+    sources = [FileSource(file=resource_path(DEFAULT_CONFIG_FILE))]
+    if source is not None:
+        sources.append(source)
+    if overrides is not None:
+        sources.append(EnvSource(prefix="JAVSP_", allow_all=True, nested_separator="__"))
+        sources.append(DataSource(data=overrides))
+    return sources
+
+
+def _config_sources(argv=None):
+    path, overrides = config_arguments(argv)
+    return _sources(_user_config_source(path) if path is not None else None, overrides), path
 
 
 def get_config_source(argv=None):
@@ -296,8 +315,16 @@ def get_config_source(argv=None):
 
 def load_config(argv=None):
     """入口调用的配置加载器；导入配置模型不会读取文件或解析 CLI。"""
+    return _load(*_config_sources(argv))
+
+
+def validate_config_data(data: dict, *, path=None, overrides=None):
+    """校验尚未写入的用户配置；不传覆盖时只合并默认值。"""
+    return _load(_sources(DataSource(data=data), overrides), path)
+
+
+def _load(sources, path):
     try:
-        sources, path = _config_sources(argv)
         cfg = Cfg(config_sources=sources)
         return cfg.model_copy(update={"_config_path": path})
     except UpdateException as error:
@@ -307,6 +334,7 @@ def load_config(argv=None):
 class Cfg(_Config):
     # 仅记录实际加载位置以保护文件，不是可配置项。
     _config_path: Path | None = PrivateAttr(default=None)
+    web: Web = Field(default_factory=Web)
     service: Service = Field(default_factory=Service)
     concurrency: Concurrency = Field(default_factory=Concurrency)
     scanner: Scanner
