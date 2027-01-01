@@ -95,6 +95,15 @@ def test_config_file_and_runtime_overrides_stay_separate(store, monkeypatch):
     assert "retry" not in store.path.read_text() and "service" not in store.path.read_text()
 
 
+def test_edit_rejects_implicit_change_through_yaml_alias(store):
+    raw = store.path.read_bytes() + b"summarizer:\n  cover: &cover {basename_pattern: cover}\n  nfo: *cover\n"
+    store.path.write_bytes(raw)
+    with pytest.raises(SettingsError, match="重新读取的配置与修改内容不一致"):
+        store.save(revision(raw), {"summarizer.nfo.basename_pattern": "metadata"}, [])
+    assert store.path.read_bytes() == raw
+    assert not store.history()
+
+
 @pytest.mark.parametrize("change", [
     {"scanner.ignored_id_pattern": ["["]}, {"scanner.ignored_folder_name_pattern": ["("]},
     {"summarizer.cover.crop.on_id_pattern": ["?"]}, {"network.timeout": "PT0S"},

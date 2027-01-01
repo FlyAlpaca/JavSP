@@ -107,3 +107,41 @@ def check_directories(cfg):
             path = path.parent
         if not path.is_dir() or not os.access(path, os.W_OK | os.X_OK):
             raise SettingsError("模型目录不可写或无法创建", "translator.model_dir")
+
+
+def check_paths(previous, cfg):
+    """Web 只能在已有挂载范围内改路径，避免误把系统、配置卷或旧产物当成输入。"""
+    from javsp.publish.source_cleanup import output_prefix
+
+    root = cfg.scanner.input_directory.resolve()
+    models = cfg.translator.model_dir.resolve()
+    protected = (Path("config").resolve(), models)
+    if root == Path(root.anchor) or any(root.is_relative_to(path) or path.is_relative_to(root) for path in protected):
+        raise SettingsError("扫描目录不能与配置或模型目录重叠", "scanner.input_directory")
+    old_root = previous.scanner.input_directory if previous else None
+    media_roots = [Path("/media")]
+    model_roots = [Path("/app/models")]
+    if old_root:
+        media_roots.append(old_root.resolve())
+    if previous:
+        model_roots.append(previous.translator.model_dir.resolve())
+    if not any(root.is_relative_to(path) for path in media_roots):
+        raise SettingsError("扫描目录须在 /media 或原扫描目录内，请检查挂载", "scanner.input_directory")
+    if not any(models.is_relative_to(path) for path in model_roots):
+        raise SettingsError("模型目录须在 /app/models 或原模型目录内", "translator.model_dir")
+
+    def output(c):
+        if c and c.summarizer.move_files and c.scanner.input_directory:
+            prefix = output_prefix(c.scanner.input_directory.resolve(), c.summarizer.path.output_folder_pattern)
+            if prefix:
+                return prefix.resolve()
+        return None
+
+    old, new = output(previous), output(cfg)
+    key = "summarizer.path.output_folder_pattern"
+    if new and (root.is_relative_to(new) or not any(new.is_relative_to(path) for path in [*media_roots, old] if path)):
+        raise SettingsError("输出目录应在媒体挂载内，并与输入目录分开", key)
+    if old and old != new and old.is_relative_to(root) and old.is_dir() and not (new and old.is_relative_to(new)):
+        ignored = [r for r in cfg.scanner.ignored_folder_name_pattern if r != r"^\."]
+        if not any(re.match(rule, part) for rule in ignored for part in old.relative_to(root).parts):
+            raise SettingsError("原输出目录仍在扫描范围内，请先将它加入忽略目录，防止重复整理或清理", key)

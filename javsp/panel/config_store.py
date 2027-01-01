@@ -17,9 +17,10 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from javsp.cache_lock import cache_lock
-from javsp.config import USER_CONFIG_FILE, ConfigLoadError, config_arguments, validate_config_data
+from javsp.config import USER_CONFIG_FILE, ConfigLoadError, Web, config_arguments, validate_config_data
 from javsp.panel.preview import SettingsError, check_directories, check_settings
 from javsp.panel.settings import ENGINE, LABELS, changed, read, values
+from javsp.translate import MODELS
 
 logger = logging.getLogger(__name__)
 _MISSING = object()
@@ -43,12 +44,15 @@ def _parse(raw):
     return data if data is not None else {}
 
 
-def _replace(path, raw, *, before_replace=None):
+def _replace(path, raw, *, before_replace=None, owner_of=None):
     temp = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".javsp-panel-", delete=False)
     try:
         with temp:
             temp.write(raw)
             temp.flush()
+            if owner_of is not None and os.geteuid() == 0:
+                owner = owner_of.stat()
+                os.fchown(temp.fileno(), owner.st_uid, owner.st_gid)
             os.fsync(temp.fileno())
         if Path(temp.name).read_bytes() != raw:
             raise OSError("配置暂存校验失败")
@@ -59,15 +63,19 @@ def _replace(path, raw, *, before_replace=None):
         Path(temp.name).unlink(missing_ok=True)
 
 
-def _edit(data, key, value):
+def _edit(data, key, value, *, detach=False):
     *parents, name = key.split(".")
     target = data
     for part in parents:
         if value is _MISSING and part not in target:
             return
-        target = target.setdefault(part, {})
-        if not isinstance(target, dict):
+        child = target.setdefault(part, {})
+        if not isinstance(child, dict):
             raise SettingsError("配置层级冲突，请先修复原文件", key)
+        if detach:
+            # PyYAML 对别名返回共享映射。预期结果只修改点分键指定的分支。
+            child = target[part] = child.copy()
+        target = child
     if value is _MISSING:
         target.pop(name, None)
     else:
@@ -96,7 +104,7 @@ def _patched(raw, changes, reset):
             value = changes.get(key, _MISSING)
             if key == ENGINE and value is not None and value is not _MISSING:
                 value = {"name": value}
-            _edit(original, key, value)
+            _edit(original, key, value, detach=True)
             _edit(doc, key, _quoted(value))
         result = io.StringIO()
         editor.dump(doc, result)
@@ -131,10 +139,13 @@ class ConfigStore:
             raise SettingsError("Web 管理仅支持 .yml 或 .yaml 文件")
         self.directory = self.path.parent / ".javsp-panel-history" / self.path.name
         self.locks = {}
-        for name in os.environ:
+        self._env_port = None
+        for name, value in os.environ.items():
             if name.startswith("JAVSP_"):
                 key = name[6:].replace("__", ".").replace("-", "_").lower()
                 self.locks[key.removesuffix(".name") if key == ENGINE + ".name" else key] = "环境变量"
+                if key == "web.port":
+                    self._env_port = value
         for key in LABELS:
             if read(self.overrides, key, _MISSING) is not _MISSING:
                 self.locks[key] = "命令行参数"
@@ -146,6 +157,16 @@ class ConfigStore:
             return self.path.read_bytes()
         except FileNotFoundError:
             return None
+
+    def port(self):
+        """其他字段损坏时仍优先使用部署中已经映射的端口。"""
+        value = read(self.overrides, "web.port", self._env_port)
+        if value is None:
+            value = read(_parse(self.read_file()), "web.port", 8080)
+        try:
+            return Web(port=value).port
+        except ValidationError as error:
+            raise SettingsError("管理端口无效", "web.port") from error
 
     def config(self, raw):
         if raw is None and self.explicit:
@@ -164,6 +185,14 @@ class ConfigStore:
             result.update(error=str(error), field=error.key)
             cfg = validate_config_data({})
         result["values"] = values(cfg)
+        result["models"] = {}
+        for key, spec in MODELS.items():
+            path = cfg.translator.model_dir / spec.filename
+            try:
+                cached = path.is_file() and path.stat().st_size == spec.size
+            except OSError:
+                cached = False
+            result["models"][key] = {"size": spec.size, "cached": cached}
         return result
 
     def prepare(self, token, changes, reset, *, restore=None, repair=False):
@@ -194,10 +223,12 @@ class ConfigStore:
         sample = check_settings(cfg)
         return raw, output, cfg, sample
 
-    def save(self, token, changes, reset, **options):
+    def save(self, token, changes, reset, *, guard=None, **options):
         with cache_lock(self.path):
             raw, output, cfg, _ = self.prepare(token, changes, reset, **options)
             check_directories(cfg)
+            if guard:
+                guard(cfg)
             if raw == output:
                 return cfg
             if raw is not None:
@@ -208,7 +239,8 @@ class ConfigStore:
                 if self.read_file() != raw:
                     raise Conflict("保存期间文件发生变化，请重新加载")
 
-            _replace(self.path, output, before_replace=verify)
+            owner_of = self.path if raw is not None else self.path.parent
+            _replace(self.path, output, before_replace=verify, owner_of=owner_of)
             try:
                 for path in self._backups()[10:]:
                     path.unlink()
