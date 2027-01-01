@@ -17,7 +17,7 @@ from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from javsp.cache_lock import cache_lock
-from javsp.config import USER_CONFIG_FILE, ConfigLoadError, Web, config_arguments, validate_config_data
+from javsp.config import DEFAULT_WEB_PORT, USER_CONFIG_FILE, ConfigLoadError, Web, config_arguments, validate_config_data
 from javsp.panel.preview import SettingsError, check_directories, check_settings
 from javsp.panel.settings import ENGINE, LABELS, changed, read, values
 from javsp.translate import MODELS
@@ -162,7 +162,7 @@ class ConfigStore:
         """其他字段损坏时仍优先使用部署中已经映射的端口。"""
         value = read(self.overrides, "web.port", self._env_port)
         if value is None:
-            value = read(_parse(self.read_file()), "web.port", 8080)
+            value = read(_parse(self.read_file()), "web.port", DEFAULT_WEB_PORT)
         try:
             return Web(port=value).port
         except ValidationError as error:

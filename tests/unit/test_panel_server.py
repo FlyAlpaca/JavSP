@@ -27,7 +27,8 @@ def manager(tmp_path, monkeypatch):
     (tmp_path / "models").mkdir()
     monkeypatch.setenv("JAVSP_TRANSLATOR__MODEL_DIR", str(tmp_path / "models"))
     monkeypatch.setenv("JAVSP_SCANNER__INPUT_DIRECTORY", str(tmp_path / "media"))
-    return Supervisor(ConfigStore([]), 8080)
+    store = ConfigStore([])
+    return Supervisor(store, store.port())
 
 
 @pytest.fixture
@@ -144,7 +145,8 @@ def test_first_run_preview_save_conflict_restore_never_runs(client):
     assert "private" not in history.text
     item = history.json()["items"][0]
     restored = client("save", {"revision": answer.json()["settings"]["revision"], "restore": item["name"]})
-    assert restored.json()["settings"]["values"]["web.port"] == 8080
+    assert restored.json()["settings"]["values"]["web.port"] == 28657
+    assert "web.port" not in restored.json()["status"]["pending"]
     assert not client("status").json()["running"]
 
 
@@ -196,7 +198,7 @@ def test_recovery_marker_blocks_actions_and_survives_new_supervisor(client, mana
     assert client("status").json()["state"] == "blocked"
     assert client("action", {"command": "start", "revision": "new"}).status_code == 422
     assert client("health").status_code == 503
-    fresh = Supervisor(manager.store, 8080)
+    fresh = Supervisor(manager.store, manager.port)
     fresh.boot()
     assert fresh.status()["state"] == "blocked" and marker.is_file()
 
@@ -221,7 +223,7 @@ def test_countdown_uses_batch_end_and_actions_not_polling(manager, code):
     now += 1000
     assert manager.status()["state"] == "paused" and manager.deadline is None
     assert "paused" not in json.dumps(manager.store.describe())
-    fresh = Supervisor(manager.store, 8080)
+    fresh = Supervisor(manager.store, manager.port)
     fresh.boot()
     assert fresh.state == "setup"
 

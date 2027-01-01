@@ -6,7 +6,7 @@ from pathlib import Path
 
 import uvicorn
 
-from javsp.config import ConfigLoadError
+from javsp.config import DEFAULT_WEB_PORT, ConfigLoadError
 from javsp.panel.config_store import ConfigStore
 from javsp.panel.preview import SettingsError
 from javsp.panel.server import create_app
@@ -31,8 +31,8 @@ def entry():
             try:
                 port = store.port()
             except SettingsError:
-                logger.error("配置异常，使用默认管理端口 8080 等待修复")
-                port = 8080
+                port = DEFAULT_WEB_PORT
+                logger.error("配置异常，使用默认管理端口 %s 等待修复", port)
             manager = Supervisor(store, port)
             app = create_app(manager)
             config = uvicorn.Config(app, host="0.0.0.0", port=port, access_log=False, proxy_headers=False,

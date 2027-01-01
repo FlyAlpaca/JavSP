@@ -24,7 +24,7 @@ Docker 部署、配置和运行维护说明。演员名称与本地库规则见[
 
 ```bash
 docker run -d --name javsp \
-  -p 192.168.1.20:8080:8080 \
+  -p 192.168.1.20:28657:28657 \
   -v /path/to/media:/media \
   -v /path/to/config:/app/config \
   -v /path/to/models:/app/models \
@@ -56,7 +56,7 @@ docker run -d --name javsp \
 
 ### 首次使用
 
-1. 在手机或电脑打开 `http://192.168.1.20:8080`，替换为实际地址和宿主机端口。页面使用容器内的静态资源。
+1. 在手机或电脑打开 `http://192.168.1.20:28657`，替换为实际地址和宿主机端口。页面使用容器内的静态资源。
 2. 在 NAS 的容器日志中查看“管理页面初始化码”，或在宿主机执行 `docker logs javsp`，复制最新的初始化码。
    也可在 NAS 文件管理器开启显示隐藏文件，或执行 `cat /path/to/config/.javsp-panel-pair` 读取同一个码。
    以 root 运行的容器会让配置目录所有者读取该文件。输入初始化码，设置 8 至 256 个字符的管理密码。
@@ -161,9 +161,9 @@ service:
 
 ## 配置
 
-管理页面的容器端口由 `web.port` 指定，默认 `8080`。可用范围为 1 至 65535，排除本地翻译服务使用的 18080。
+管理页面的容器端口由 `web.port` 指定，默认 `28657`。可用范围为 1 至 65535，排除本地翻译服务使用的 18080。
 修改后需要重启容器，并检查宿主机端口映射。仅需改变对外端口时，直接调整 Docker 映射即可。
-例如映射 `-p 192.168.1.20:9080:8080` 时，浏览器用 9080，容器内保持 8080。端口无效或配置损坏且无法确定端口时，面板尝试用 8080 等待修复。
+例如映射 `-p 192.168.1.20:9080:28657` 时，浏览器用 9080，容器内保持 28657。端口无效或配置损坏且无法确定端口时，面板尝试用 28657 等待修复。
 暂停是本次运行的临时操作，配置文件不接受 `web.paused`。
 
 程序先读取随包发布的默认配置，再读取用户配置。可通过管理页面保存 `/app/config/config.yml`，也可以直接编辑宿主机的 `/path/to/config/config.yml`，只保留需要修改的字段。
@@ -193,12 +193,12 @@ translator:
 配置优先级由低到高依次为包内默认配置、用户配置、`JAVSP_` 环境变量、`--o` 命令行覆盖。`-c` 可指定其他**容器内**用户配置路径，指定后不会自动查找 `/app/config/config.yml`。管理页面仅编辑 `.yml` 或 `.yaml` 普通文件。环境变量以双下划线表示层级，命令行覆盖使用点号路径，参数名和值用空格分隔。
 
 ```bash
-docker run --rm -p 192.168.1.20:8080:8080 \
+docker run --rm -p 192.168.1.20:28657:28657 \
   -v /path/to/media:/media -v /path/to/config:/app/config -v /path/to/models:/app/models \
   -e JAVSP_SCANNER__INPUT_DIRECTORY=/media \
   ghcr.io/flyalpaca/javsp:latest
 
-docker run --rm -p 192.168.1.20:8080:8080 \
+docker run --rm -p 192.168.1.20:28657:28657 \
   -v /path/to/media:/media -v /path/to/config:/app/config -v /path/to/models:/app/models \
   ghcr.io/flyalpaca/javsp:latest \
   --oscanner.input_directory /media --osummarizer.move_files false

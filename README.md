@@ -34,14 +34,14 @@ JavSP 是一个面向本地 JAV 影片的媒体库整理工具，适合将下载
 
 ```bash
 docker run -d --name javsp \
-  -p 192.168.1.20:8080:8080 \
+  -p 192.168.1.20:28657:28657 \
   -v /path/to/media:/media \
   -v /path/to/config:/app/config \
   -v /path/to/models:/app/models \
   ghcr.io/flyalpaca/javsp:latest
 ```
 
-1. 手机或电脑访问 `http://192.168.1.20:8080`。从 `docker logs javsp` 复制最新的管理页面初始化码，设置管理密码。也可从宿主机配置目录的隐藏文件 `.javsp-panel-pair` 读取该码。
+1. 手机或电脑访问 `http://192.168.1.20:28657`。从 `docker logs javsp` 复制最新的管理页面初始化码，设置管理密码。也可从宿主机配置目录的隐藏文件 `.javsp-panel-pair` 读取该码。
 2. 没有 `config.yml` 时，先在“设置”确认容器内目录 `/media`、整理方式和模型。保存后在“状态”中点击“开始运行”。以后启动会自动按已保存的配置运行。
 3. 点击“暂停整理”会停止派发，等待正在处理的影片结束。暂停期间页面持续在线，点击继续或重启容器即可恢复。重启后重新扫描，文件恢复不完整时仍须人工处理。
 

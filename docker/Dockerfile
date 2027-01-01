@@ -58,5 +58,5 @@ ENV PATH="/app/.venv/bin:/opt/llama:${PATH}" \
 VOLUME ["/media", "/app/config", "/app/models"]
 
 # 管理页面的默认容器端口。变更 web.port 时同步修改映射。
-EXPOSE 8080
+EXPOSE 28657
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

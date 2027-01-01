@@ -20,6 +20,7 @@ _logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_FILE = "config_default.yml"
 USER_CONFIG_FILE = "config/config.yml"
+DEFAULT_WEB_PORT = 28657
 
 
 class ConfigLoadError(ValueError):
@@ -51,7 +52,7 @@ class Service(_Config):
 
 
 class Web(_Config):
-    port: int = Field(default=8080, ge=1, le=65535)
+    port: int = Field(default=DEFAULT_WEB_PORT, ge=1, le=65535)
 
     @field_validator("port", mode="before")
     @classmethod

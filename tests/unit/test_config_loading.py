@@ -165,10 +165,10 @@ def test_service_rejects_invalid_or_fixed_options(field, value):
 
 def test_only_web_port_supported(tmp_path, monkeypatch):
     path = tmp_path / "config.yml"
-    path.write_text("web: {port: 18081}", encoding="utf-8")
+    path.write_text("web: {port: 8080}", encoding="utf-8")
     args = ["-c", str(path)]
-    assert load_config([]).web.port == 8080
-    assert load_config(args).web.port == 18081
+    assert load_config([]).web.port == 28657
+    assert load_config(args).web.port == 8080
     monkeypatch.setenv("JAVSP_WEB__PORT", "8888")
     assert load_config(args).web.port == 8888
     assert load_config([*args, "--oweb.port", "9999"]).web.port == 9999
