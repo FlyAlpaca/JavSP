@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>JavSP · 影片整理</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/logo.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <a href="#status" class="brand" aria-label="JavSP 首页">
+        <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true">
+          <rect width="36" height="36" rx="11" fill="#5066db"/>
+          <path d="M8 10h18v10a8 8 0 0 1-16 0" fill="none" stroke="white" stroke-width="4" stroke-linejoin="round"/>
+          <path d="m16 15 6 3.5-6 3.5z" fill="white"/>
+        </svg>
+        JavSP
+      </a>
+      <nav aria-label="主导航" hidden>
+        <a href="#status"><svg><use href="/assets/icons.svg#pulse"/></svg>状态</a>
+        <a href="#settings"><svg><use href="/assets/icons.svg#settings"/></svg>设置</a>
+        <a href="#history"><svg><use href="/assets/icons.svg#history"/></svg>历史</a>
+      </nav>
+      <div class="tools">
+        <span id="connection" role="status"></span>
+        <button type="button" id="theme" class="plain" aria-label="切换主题"></button>
+        <button type="button" id="logout" class="plain" aria-label="退出登录" title="退出登录" hidden>
+          <svg><use href="/assets/icons.svg#exit"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <div class="wrap" id="notice" role="alert" hidden></div>
+  <main class="wrap" id="app"><p class="muted">正在连接管理服务…</p></main>
+  <div id="savebar" hidden></div>
+  <dialog id="dialog" aria-labelledby="modal-title"></dialog>
+  <div id="toast" role="status" hidden></div>
+  <noscript>管理页面需要启用 JavaScript。</noscript>
+</body>
+</html>

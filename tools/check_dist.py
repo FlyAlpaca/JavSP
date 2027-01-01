@@ -32,7 +32,7 @@ def check_archive(artifact):
         with tarfile.open(artifact) as archive:
             names = {name.partition('/')[2] for name in archive.getnames()}
     required = {'config_default.yml'}
-    for folder in ('image', 'javsp/metadata/data'):
+    for folder in ('image', 'javsp/metadata/data', 'javsp/panel/static'):
         for path in (ROOT / folder).iterdir():
             name = path.relative_to(ROOT).as_posix()
             if path.is_file() and not forbidden(name):

@@ -65,6 +65,18 @@ def pair(request):
     return request("settings").json()
 
 
+def test_assets_are_available_before_login_and_do_not_serve_user_files(client):
+    page = client("../")
+    assert page.ok and 'name="viewport"' in page.text and "/assets/app.js" in page.text
+    assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
+    for name in ("app.js", "style.css", "icons.svg", "logo.svg", "fields.js"):
+        asset = client("../assets/" + name)
+        assert asset.ok and asset.content
+        assert asset.headers["X-Content-Type-Options"] == "nosniff"
+    for name in ("config.yml", ".javsp-panel-pair", "server.py", "%2e%2e%2fconfig%2fconfig.yml"):
+        assert client("../assets/" + name).status_code == 404
+
+
 def test_pairing_sessions_and_csrf(client):
     assert client("session").json() == {"authenticated": False, "first": True}
     for name in ("history", "settings", "status"):
@@ -221,6 +233,7 @@ def test_port_and_directory_changes_check_bounds(manager, monkeypatch):
                        ("summarizer.path.output_folder_pattern", "/etc/{num}")]:
         with pytest.raises(SettingsError):
             manager.store.save(rev, {key: value}, [], guard=manager.guard)
+
 
 def test_usable_port_and_error_repair_keep_custom_mounts(manager):
     Path("config").mkdir()

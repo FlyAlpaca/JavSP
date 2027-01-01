@@ -20,6 +20,7 @@ from javsp.panel.settings import schema, values
 
 logger = logging.getLogger(__name__)
 STATIC = Path(__file__).with_name("static")
+ASSETS = {"index.html", "style.css", "app.js", "fields.js", "icons.svg", "logo.svg"}
 HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -85,7 +86,7 @@ def create_app(manager):
 
     async def asset(request):
         name = request.path_params.get("name", "index.html")
-        if name not in {"index.html", "style.css", "app.js", "fields.js", "icons.svg"} or not (STATIC / name).is_file():
+        if name not in ASSETS or not (STATIC / name).is_file():
             return response({"error": "资源不存在"}, 404)
         return FileResponse(STATIC / name, headers=HEADERS)
 

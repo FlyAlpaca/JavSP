@@ -58,7 +58,7 @@ def test_distribution_rejects_temporary_downloads_even_with_all_resources(tmp_pa
     wheel = tmp_path / "test.whl"
     with ZipFile(wheel, "w") as archive:
         archive.writestr("config_default.yml", "")
-        for folder in ("image", "javsp/metadata/data"):
+        for folder in ("image", "javsp/metadata/data", "javsp/panel/static"):
             for path in (ROOT / folder).iterdir():
                 if path.is_file():
                     archive.writestr(path.relative_to(ROOT).as_posix(), "")
@@ -67,3 +67,19 @@ def test_distribution_rejects_temporary_downloads_even_with_all_resources(tmp_pa
         check_archive(wheel)
     assert filename in str(error.value)
     assert "缺少资源 []" in str(error.value)
+
+
+@pytest.mark.parametrize("resource", ["index.html", "fields.js", "app.js", "style.css", "icons.svg", "logo.svg"])
+def test_panel_assets_required_in_distribution(resource, tmp_path):
+    wheel = tmp_path / "panel.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("config_default.yml", "")
+        for folder in ("image", "javsp/metadata/data", "javsp/panel/static"):
+            for path in (ROOT / folder).iterdir():
+                if path.is_file() and path.name != resource:
+                    archive.writestr(path.relative_to(ROOT).as_posix(), "")
+    with pytest.raises(ValueError, match=resource):
+        check_archive(wheel)
+    assert forbidden("javsp/web/legacy.py")
+    assert forbidden("config/.javsp-panel-auth")
+    assert forbidden("config/.javsp-panel-history/config.yml/123456789.yml")
