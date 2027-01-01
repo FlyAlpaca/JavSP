@@ -1,4 +1,4 @@
-"""单管理员，初始化凭据仅通过配置卷提供，登录会话随面板退出失效。"""
+"""单管理员，仅在未配对时输出一次性初始化码，登录会话随面板退出失效。"""
 
 import hashlib
 import logging
@@ -26,8 +26,9 @@ class Auth:
             raise OSError("管理凭据不能是符号链接")
         self.first = not self.account.exists()
         if self.first:
-            _replace(self.pairing, secrets.token_urlsafe(18).encode(), owner_of=directory)
-            logger.info("请从配置目录的 .javsp-panel-pair 读取本次初始化码，首次登录后自动删除")
+            code = secrets.token_urlsafe(18)
+            _replace(self.pairing, code.encode(), owner_of=directory)
+            logger.info("管理页面初始化码（配对成功或面板重启后失效）：%s", code)
 
     def logged_in(self, token):
         return self.sessions.get(token, 0) > time.monotonic()
@@ -43,7 +44,7 @@ class Auth:
             raise SettingsError("密码长度应为 8 至 256 个字符")
         if self.first:
             if not isinstance(pairing, str) or not secrets.compare_digest(self.pairing.read_bytes(), pairing.strip().encode()):
-                raise SettingsError("初始化码无效，请读取配置目录中的 .javsp-panel-pair")
+                raise SettingsError("初始化码无效，请查看 Docker 日志中的最新初始化码或配置目录中的 .javsp-panel-pair")
             salt = secrets.token_bytes(16)
         else:
             record = self.account.read_bytes()

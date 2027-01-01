@@ -1,6 +1,7 @@
 """用本地 HTTP、空挂载和真实子进程验证控制面板，不下载数据或模型。"""
 
 import json
+import logging
 import os
 import sys
 import threading
@@ -75,6 +76,29 @@ def test_assets_are_available_before_login_and_do_not_serve_user_files(client):
         assert asset.headers["X-Content-Type-Options"] == "nosniff"
     for name in ("config.yml", ".javsp-panel-pair", "server.py", "%2e%2e%2fconfig%2fconfig.yml"):
         assert client("../assets/" + name).status_code == 404
+
+
+def test_pairing_code_logged_once_per_unpaired_start(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="javsp.panel.auth")
+    first_code = Auth(tmp_path).pairing.read_text()
+    assert caplog.text.count(first_code) == 1
+
+    caplog.clear()
+    auth = Auth(tmp_path)
+    code = auth.pairing.read_text()
+    assert code != first_code
+    password = "password-for-temp-only"
+    with pytest.raises(SettingsError, match="初始化码无效"):
+        auth.login(password, first_code)
+    session = auth.login(password, code)
+    assert caplog.text.count(code) == 1
+    assert first_code not in caplog.text
+    assert password not in caplog.text and session not in caplog.text
+
+    caplog.clear()
+    paired = Auth(tmp_path)
+    assert not paired.first and not paired.pairing.exists()
+    assert "初始化码" not in caplog.text and code not in caplog.text
 
 
 def test_pairing_sessions_and_csrf(client):

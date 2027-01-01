@@ -99,7 +99,7 @@ function login(first) {
   app.innerHTML=`<form id="login" class="card">
     <div class="badge-icon">${icon("lock")}</div>
     <h1>${first?"设置管理密码":"登录 JavSP"}</h1>
-    <p class="muted">${first?"从 NAS 的配置目录打开 <code>.javsp-panel-pair</code>，复制其中的一次性初始化码。":"登录后可查看任务、调整整理设置。"}</p>
+    <p class="muted">${first?"请从 Docker 日志复制最新的初始化码，也可从配置目录的 <code>.javsp-panel-pair</code> 读取。":"登录后可查看任务、调整整理设置。"}</p>
     ${first?'<label>初始化码<input name="pair" required autocomplete="off" autocapitalize="none" spellcheck="false"></label>':""}
     <label>管理密码<input name="password" type="password" minlength="8" maxlength="256" required placeholder="至少 8 个字符"
       autocomplete="${first?"new-password":"current-password"}"></label>
