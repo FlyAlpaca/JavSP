@@ -37,7 +37,7 @@ def test_all_fields_registered():
                 yield prefix + k
     assert set(leaves(validate_config_data({}).model_dump())) == LABELS.keys()
     assert Counter(map(timing, LABELS)) == {
-        "立即生效": 2, "下次扫描": 9, "下一批次": 38, "下次准备资源": 13, "重启整理服务": 2, "重启容器": 1,
+        "立即生效": 2, "下次扫描": 10, "下一批次": 38, "下次准备资源": 13, "重启整理服务": 2, "重启容器": 1,
     }
     assert schema()["defaults"]["scanner.minimum_size"] == 232 * 1024**2
 
@@ -174,3 +174,18 @@ def test_conflict_and_failed_publish_preserve_file(store, monkeypatch):
         store.save(revision(before), {"concurrency.movies": 2}, [])
     assert store.read_file() == before
     assert not list(store.path.parent.glob(".javsp-panel-????????"))
+
+
+def test_independent_output_requires_explicit_absolute_directory_and_relative_template(store):
+    token = store.describe()["revision"]
+    key = "summarizer.path.output_directory"
+    template = "summarizer.path.output_folder_pattern"
+    with pytest.raises(SettingsError, match="绝对路径") as error:
+        store.prepare(token, {key: "library"}, [])
+    assert error.value.key == key
+    absolute = str(store.path.parent / "library/{num}")
+    sample = store.prepare(token, {template: absolute}, [])[3]
+    assert sample["directory"] == str(store.path.parent / "library/ABC-123")
+    with pytest.raises(SettingsError, match="相对模板") as error:
+        store.prepare(token, {key: str(store.path.parent), template: absolute}, [])
+    assert error.value.key == template

@@ -10,7 +10,7 @@ from typing import Literal
 import yaml
 from confz import BaseConfig, DataSource, EnvSource, FileSource
 from confz.exceptions import UpdateException
-from pydantic import ByteSize, Field, NonNegativeInt, PositiveInt, PrivateAttr, field_validator, model_validator
+from pydantic import ByteSize, Field, NonNegativeInt, PositiveInt, PrivateAttr, ValidationInfo, field_validator, model_validator
 from pydantic_core import Url
 from pydantic_extra_types.pendulum_dt import Duration
 
@@ -144,12 +144,33 @@ class MovieDefault(_Config):
 
 
 class PathSummarize(_Config):
+    output_directory: Path | None = None
     output_folder_pattern: str
     basename_pattern: str
     length_maximum: PositiveInt
     length_by_byte: bool
     max_actress_count: PositiveInt = 10
     hard_link: bool
+
+    @field_validator("output_directory", mode="before")
+    @classmethod
+    def empty_output_directory(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("output_directory")
+    @classmethod
+    def check_output_directory(cls, directory):
+        if directory is not None and (not directory.is_absolute() or directory == directory.parent
+                                      or ".." in directory.parts or "\0" in str(directory)):
+            raise ValueError("输出目录必须是绝对路径，不能使用根目录或上级目录")
+        return directory
+
+    @field_validator("output_folder_pattern")
+    @classmethod
+    def check_output_template(cls, value, info: ValidationInfo):
+        if info.data.get("output_directory") and (Path(value).is_absolute() or ".." in Path(value).parts):
+            raise ValueError("指定输出目录后须使用不含上级目录的相对模板")
+        return value
 
 
 class TitleSummarize(_Config):

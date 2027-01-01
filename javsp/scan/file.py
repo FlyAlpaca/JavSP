@@ -20,6 +20,7 @@ __all__ = [
 
 from javsp.datatype import Movie
 from javsp.lib import format_bytes, re_escape
+from javsp.publish.paths import output_scope
 from javsp.scan.avid import get_cid, get_id, get_id_from_name, guess_av_type, normalize_id
 from javsp.workflow.models import ScanResult
 
@@ -78,6 +79,8 @@ def _scan_movies(root: str, cfg, result: ScanResult, *, visit=None) -> list[Movi
     patterns = cfg.scanner.ignored_folder_name_pattern
     ignore_folder_name_pattern = re.compile("|".join(patterns)) if patterns else None
     skip_nfo = cfg.scanner.skip_nfo_dir
+    output = output_scope(root, cfg)
+    excluded = str(output) if output else None
 
     def scan_error(error):
         if visit is not None and isinstance(error, (FileNotFoundError, NotADirectoryError)) and error.filename != root:
@@ -95,8 +98,9 @@ def _scan_movies(root: str, cfg, result: ScanResult, *, visit=None) -> list[Movi
 
         filtered_dirs = []
         for name in dirnames:
-            if ignore_folder_name_pattern and ignore_folder_name_pattern.match(name):
-                result.skipped.append(os.path.join(dirpath, name))
+            folder = os.path.join(dirpath, name)
+            if folder == excluded or (ignore_folder_name_pattern and ignore_folder_name_pattern.match(name)):
+                result.skipped.append(folder)
                 continue
 
             filtered_dirs.append(name)

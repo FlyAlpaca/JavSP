@@ -183,3 +183,26 @@ def test_invalid_web_port(tmp_path, port):
     path.write_text(f"web: {{port: {port}}}", encoding="utf-8")
     with pytest.raises(ValueError, match="port"):
         load_config(["-c", str(path)])
+
+
+def test_output_directory_follows_input_unless_overridden(tmp_path, monkeypatch):
+    path = tmp_path / "config.yml"
+    path.write_text("{}")
+    args = ["-c", str(path)]
+    assert load_config(args).summarizer.path.output_directory is None
+    path.write_text(f"summarizer: {{path: {{output_directory: '{tmp_path / 'file'}'}}}}")
+    assert load_config(args).summarizer.path.output_directory == tmp_path / "file"
+    monkeypatch.setenv("JAVSP_SUMMARIZER__PATH__OUTPUT_DIRECTORY", str(tmp_path / "env"))
+    assert load_config(args).summarizer.path.output_directory == tmp_path / "env"
+    option = "--osummarizer.path.output_directory"
+    assert load_config([*args, option, str(tmp_path / "cli")]).summarizer.path.output_directory == tmp_path / "cli"
+    assert load_config([*args, option, ""]).summarizer.path.output_directory is None
+
+
+@pytest.mark.parametrize("directory, pattern", [
+    ("relative", "{num}"), ("/", "{num}"), ("/output/../config", "{num}"),
+    ("/output", "/elsewhere/{num}"), ("/output", "../{num}"),
+])
+def test_invalid_output_directory_or_template(directory, pattern):
+    with pytest.raises(ValueError, match="输出目录"):
+        load_config(["--osummarizer.path.output_directory", directory, "--osummarizer.path.output_folder_pattern", pattern])

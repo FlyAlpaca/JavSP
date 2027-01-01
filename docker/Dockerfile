@@ -54,6 +54,8 @@ ENV PATH="/app/.venv/bin:/opt/llama:${PATH}" \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai
 
+# 可选输出目录用 --mount type=bind,src=...,dst=/output 显式挂载，避免未配置时创建匿名卷。
+# 未设置 summarizer.path.output_directory 时沿用扫描目录。
 # 声明媒体和配置持久化目录
 VOLUME ["/media", "/app/config", "/app/models"]
 

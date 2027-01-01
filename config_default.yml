@@ -110,7 +110,9 @@ summarizer:
 
   # 路径相关的选项
   path:
-    # 存放影片、封面等文件的文件夹路径
+    # 输出根目录。留空跟随扫描目录（默认 /media），也可指定已挂载的绝对路径，例如 /output
+    output_directory: null
+    # 存放影片、封面等文件的文件夹路径。指定输出根目录后请使用相对模板
     output_folder_pattern: "#整理完成/{actress}/[{num}] {title}"
     # 影片、封面、nfo信息文件等的文件名将基于下面的规则来创建
     basename_pattern: "{num}"

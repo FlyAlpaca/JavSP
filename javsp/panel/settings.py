@@ -8,6 +8,7 @@ GROUPS = {
         "service.mode": "运行方式",
         "service.scan_interval": "定时扫描间隔",
         "scanner.input_directory": "扫描目录",
+        "summarizer.path.output_directory": "输出目录",
         "scanner.minimum_size": "最小影片大小",
         "scanner.skip_nfo_dir": "跳过已有 NFO 的目录",
         "scanner.filename_extensions": "影片格式",
@@ -96,7 +97,8 @@ ENGINE = "summarizer.cover.crop.engine"
 LIVE = {"other.debug", "service.scan_interval"}
 RESTART = {"service.mode", "scanner.input_directory"}
 RESCAN = {k for k in LABELS if k.startswith("scanner.") and k not in RESTART} | {
-    "summarizer.move_files", "summarizer.path.hard_link", "summarizer.match_subtitles", "summarizer.path.output_folder_pattern",
+    "summarizer.path.output_directory", "summarizer.move_files", "summarizer.path.hard_link",
+    "summarizer.match_subtitles", "summarizer.path.output_folder_pattern",
 }
 RESOURCES = {k for k in LABELS if k.startswith("translator.runtime.")} | {
     PROXY, "r18dev.update_interval", "translator.model", "translator.model_dir", "translator.auto_download",

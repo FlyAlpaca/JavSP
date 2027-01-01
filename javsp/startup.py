@@ -11,6 +11,7 @@ from javsp.__version__ import get_version
 from javsp.crawl.r18dev import prepare_database
 from javsp.func import get_scan_dir
 from javsp.metadata.actors import ActorMappingError, prepare_actor_mapping
+from javsp.publish.paths import check_output_directory
 from javsp.runtime import RuntimeContext
 from javsp.translate import LocalTranslator
 
@@ -58,6 +59,11 @@ def prepare_startup(cfg, *, base_dir=None):
     root = get_scan_dir(cfg.scanner.input_directory)
     if root is None:
         raise StartupError("扫描目录不存在或不是目录，请检查容器挂载和 scanner.input_directory")
+
+    try:
+        check_output_directory(cfg)
+    except ValueError as error:
+        raise StartupError(str(error)) from error
 
     runtime = RuntimeContext.create(cfg, base_dir)
     runtime.root = Path(root).resolve()

@@ -124,6 +124,10 @@ def _validated(data, path, overrides):
         issue = error.errors(include_input=False, include_context=False)[0]
         key = ".".join(map(str, issue["loc"]))
         field = next((k for k in LABELS if key == k or key.startswith(k + ".")), "")
+        if field == "summarizer.path.output_directory":
+            raise SettingsError("请填写容器内绝对路径，不能使用根目录或上级目录", field) from error
+        if field == "summarizer.path.output_folder_pattern" and issue["type"] == "value_error":
+            raise SettingsError("指定输出目录后须使用不含上级目录的相对模板", field) from error
         title = LABELS.get(field, "配置字段")
         raise SettingsError(f"{title}无效，请检查选项、类型和数值范围", field) from error
     except ConfigLoadError as error:

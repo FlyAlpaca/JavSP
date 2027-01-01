@@ -9,6 +9,7 @@ from javsp.datatype import Movie, MovieInfo
 from javsp.panel.settings import PROXY, read
 from javsp.publish.naming import generate_names
 from javsp.publish.nfo import nfo_tags
+from javsp.publish.paths import check_output_directory, output_scope
 
 
 class SettingsError(ValueError):
@@ -98,6 +99,10 @@ def check_directories(cfg):
     root = cfg.scanner.input_directory
     if not root or not root.is_dir() or not os.access(root, os.R_OK | os.W_OK | os.X_OK):
         raise SettingsError("请确认扫描目录已挂载且可读写", "scanner.input_directory")
+    try:
+        check_output_directory(cfg)
+    except ValueError as error:
+        raise SettingsError(str(error), "summarizer.path.output_directory") from error
     if not cfg.translator.auto_download:
         if not cfg.translator.model_dir.is_dir() or not os.access(cfg.translator.model_dir, os.R_OK | os.X_OK):
             raise SettingsError("关闭自动下载时必须提供可读的模型目录", "translator.model_dir")
@@ -111,8 +116,6 @@ def check_directories(cfg):
 
 def check_paths(previous, cfg, *, running=None):
     """Web 只能在已有挂载范围内改路径，避免误把系统、配置卷或旧产物当成输入。"""
-    from javsp.publish.source_cleanup import output_prefix
-
     root = cfg.scanner.input_directory.resolve()
     models = cfg.translator.model_dir.resolve()
     protected = (Path("config").resolve(), models)
@@ -136,7 +139,7 @@ def check_paths(previous, cfg, *, running=None):
         if c and c.summarizer.move_files and c.scanner.input_directory:
             pattern = c.summarizer.path.output_folder_pattern
             try:
-                prefix = output_prefix(c.scanner.input_directory.resolve(), pattern)
+                prefix = output_scope(c.scanner.input_directory.resolve(), c)
             except ValueError as error:
                 if c is previous and c is not cfg:
                     return None  # 允许修复原文件中不能解析的模板。
@@ -148,9 +151,13 @@ def check_paths(previous, cfg, *, running=None):
         return None
 
     old, new = output(previous), output(cfg)
+    allowed = [*media_roots, old]
+    if cfg.summarizer.path.output_directory:
+        allowed.append(Path("/output"))
     if new and (root.is_relative_to(new) or any(new.is_relative_to(path) or path.is_relative_to(new) for path in protected)
-                or not any(new.is_relative_to(path) for path in [*media_roots, old] if path)):
-        raise SettingsError("输出目录应在媒体挂载内，并与输入目录分开", key)
+                or not any(new.is_relative_to(path) for path in allowed if path)):
+        field = "summarizer.path.output_directory" if cfg.summarizer.path.output_directory else key
+        raise SettingsError("输出目录须在 /output 或媒体挂载内，不能包含输入、配置或模型目录", field)
     for old_cfg, prefix, may_create in ((previous, old, False), (running, output(running), True)):
         if not prefix or prefix == new:
             continue

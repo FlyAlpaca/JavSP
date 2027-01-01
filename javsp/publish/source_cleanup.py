@@ -7,8 +7,9 @@ import stat
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from string import Formatter
 
+from javsp.publish.paths import output_prefix as output_prefix
+from javsp.publish.paths import output_scope
 from javsp.publish.planner import FileOperation
 from javsp.publish.transaction import FileTransaction, RecoveryError, _stamp
 from javsp.scan.avid import get_cid, get_id
@@ -27,19 +28,6 @@ class _Tree:
     directories: dict[Path, tuple] = field(default_factory=dict)
 
 
-def output_prefix(root, pattern):
-    # 只保护完整的固定目录组件，不将含字段的组件误当作固定前缀。
-    fixed = []
-    for component in Path(pattern).parts:
-        if any(field is not None for _, field, _, _ in Formatter().parse(component)):
-            break
-        fixed.append(component.format())
-    if not fixed:
-        return None
-    path = Path(os.path.abspath(root / Path(*fixed)))
-    return path if path != Path(path.anchor) else None
-
-
 class SourceCleanup:
     def __init__(self, root, cfg, scan, *, protected_paths=()):
         self.root = Path(os.path.abspath(root))
@@ -55,7 +43,7 @@ class SourceCleanup:
         self.snapshot = _Tree()
         self.warnings = []
         self.source_files = {Path(os.path.abspath(source)) for movie in scan.movies for source in movie.files}
-        self.output_prefix = output_prefix(self.root, cfg.summarizer.path.output_folder_pattern)
+        self.output_prefix = output_scope(self.root, cfg)
         if not self.enabled:
             return
         if self.output_prefix is None or self.root.is_relative_to(self.output_prefix):

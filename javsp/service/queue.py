@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from javsp.datatype import Movie
+from javsp.publish.paths import output_scope
 from javsp.publish.planner import matching_subtitles
-from javsp.publish.source_cleanup import output_prefix
 from javsp.publish.transaction import _stamp
 from javsp.scan.file import _DISC_MARKER, SUB_EXTENSIONS, Scanner, _video_identity
 
@@ -89,7 +89,7 @@ class Queue:
 
     def configure(self, cfg):
         self.cfg = cfg
-        self.output = output_prefix(self.root, cfg.summarizer.path.output_folder_pattern) if cfg.summarizer.move_files else None
+        self.output = output_scope(self.root, cfg)
         if self.output and self.root.is_relative_to(self.output):
             self.output = None  # 固定前缀包含输入目录时，逐个记录实际生成的影片。
 
@@ -109,7 +109,7 @@ class Queue:
             watcher.add(self.root)
 
         def visit(folder, dirs, files):
-            dirs[:] = [d for d in dirs if not d.startswith(".javsp-") and Path(folder, d) != self.output]
+            dirs[:] = [d for d in dirs if not d.startswith(".javsp-")]
             if watcher:
                 # 进入子目录前注册，移入整个目录时已有文件由本次遍历发现。
                 dirs[:] = [name for name in dirs if watcher.add(Path(folder, name), missing_ok=True)]

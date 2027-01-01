@@ -356,3 +356,19 @@ if __name__ == "__main__":
     startup.prepare_startup = prepare
     dispatcher.lookup = lookup
     entry()
+
+
+def test_separate_output_skipped_and_manual_recheck_keeps_deadlines(queue):
+    tasks, clock = queue
+    library = tasks.root / "out"
+    library.mkdir()
+    (library / "ABC-002.mp4").write_bytes(b"old")
+    video = tasks.root / "ABC-123.mp4"
+    video.write_bytes(b"new")
+    paths = tasks.cfg.summarizer.path.model_copy(update={"output_directory": library, "output_folder_pattern": "{num}"})
+    tasks.configure(tasks.cfg.model_copy(update={"summarizer": tasks.cfg.summarizer.model_copy(update={"path": paths})}))
+    tasks.scan()
+    assert list(tasks.pending) == [str(video)]
+    clock.now += 10
+    tasks.scan()
+    assert tasks.pending[str(video)].due == 130

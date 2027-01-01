@@ -41,7 +41,7 @@ small,.muted,.version {color:var(--muted);font-size:.88rem}
 .wrap {width:min(1080px,92%);margin-inline:auto}
 header {background:var(--surface);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}
 .bar,.brand,nav,nav a,.tools,.heading,.card-title,.actions,.note,.mode,.numeric,.badge-icon,
-#savebar .wrap,li,.triple,.diff,.caption,.field-meta {display:flex;align-items:center}
+#savebar .wrap,li,.triple,.diff,.caption {display:flex;align-items:center}
 .bar,.heading,.card-title,li {justify-content:space-between}
 .bar {height:74px}
 .brand {gap:10px;letter-spacing:-1px;font-size:1.45rem;font-weight:740}
@@ -95,6 +95,7 @@ li {gap:20px;padding-block:12px;color:var(--muted);font-size:.94rem}
 li+li,.field+.field,.diff+.diff {border-top:1px solid var(--line)}
 li b {color:var(--ink);font-weight:540}
 li>:last-child {text-align:right}
+.overview li span {flex-shrink:0}
 .empty {display:flex;align-items:center;justify-content:center;min-height:180px;color:var(--muted);gap:14px;flex-direction:column}
 .empty svg,.badge-icon svg {height:32px;width:32px}
 .note,#notice {border-radius:12px;background:var(--soft);padding:13px 17px;font-size:.94rem;
@@ -138,9 +139,7 @@ aside button[data-cmd="groups"] {display:none}
 .invalid :is(input,textarea,select) {border-color:var(--danger)}
 .inactive {opacity:.72}
 .field-input {text-align:right;min-width:0}
-.field-meta {grid-column:1/-1;gap:10px;font-size:.8rem;color:var(--muted)}
-.field-meta:empty {display:none}
-.field-meta .text {margin-left:auto;min-height:30px;white-space:nowrap;font-size:.8rem}
+.caption .text {min-height:30px;padding:2px 0;font-size:.8rem;overflow-wrap:anywhere}
 .wide {grid-template-columns:1fr}
 .wide .field-input {margin-top:10px;text-align:left}
 input,select,textarea {background:var(--input);border:1px solid var(--line);border-radius:10px;
@@ -247,14 +246,12 @@ dialog .actions {background:var(--surface);border-top:1px solid var(--line);posi
   .caption strong {font-size:.97rem}
   .caption p {font-size:.8rem;margin-top:5px}
   .when {display:block;width:100%;font-size:.75rem}
-  .changed .when {width:fit-content}
+  .changed .when,.wide .when {width:fit-content}
   .card-title {margin-bottom:6px}
-  .field-meta {margin-top:3px}
-  .field-meta span {max-width:70%}
   .numeric {gap:5px}
   .numeric input {width:75px}
   .numeric:has(button) input {width:50px;padding-inline:3px}
-  .checks label,.variables button,.variables summary,.presets button,.text,.field-meta .text {min-height:44px}
+  .checks label,.variables button,.variables summary,.presets button,.text,.caption .text {min-height:44px}
   .variables summary {line-height:44px}
   input,select,textarea {font-size:16px;scroll-margin-block:65px 220px;padding-inline:9px}
   .proxy {flex-wrap:wrap}

@@ -14,6 +14,7 @@ from pathlib import Path
 from tqdm import tqdm
 
 from javsp.func import get_scan_dir
+from javsp.publish.paths import check_output_directory
 from javsp.service.queue import Queue
 from javsp.service.watch import Watcher
 from javsp.service.worker import work
@@ -127,7 +128,7 @@ def _serve(cfg, root, pause_path, stack, control=None):
     stack.callback(worker.close, queue)
     logger.info("常驻监听 %s，兜底扫描间隔 %s 秒", root, cfg.service.scan_interval)
     scan_at = 0
-    draining = False
+    draining = report_scan = False
     pending = None
     if control:
         control.send("idle")
@@ -136,6 +137,9 @@ def _serve(cfg, root, pause_path, stack, control=None):
             incoming = control.connection.recv()
             if incoming is None:  # 网页面板请求暂停或本批结束后重启。
                 draining = True
+            elif incoming == "scan":
+                report_scan = True
+                scan_at = 0
             else:
                 if watcher.limited and not incoming.service.scan_interval:
                     control.send("error", message="部分目录依赖周期扫描，不能关闭定时扫描，请恢复非零间隔")
@@ -172,9 +176,15 @@ def _serve(cfg, root, pause_path, stack, control=None):
                 if error.errno == errno.ENOSPC:
                     raise
                 logger.warning("常驻扫描失败，30 秒后重试: %s", error)
+                if control:
+                    control.send("scanned", error="扫描失败，30 秒后重试，请检查目录和容器日志")
+                    report_scan = True  # 重试成功后清除页面上的扫描错误。
                 queue.pending.clear()
                 scan_at = time.monotonic() + 30
             else:
+                if report_scan:
+                    control.send("scanned", error="")
+                    report_scan = False
                 now = time.monotonic()
                 scan_at = now + cfg.service.scan_interval if cfg.service.scan_interval else float("inf")
                 ready = {key: item for key, item in queue.pending.items() if item.due <= now}
@@ -215,6 +225,7 @@ def run_service(cfg, control=None):
     if not root:
         return 1
     try:
+        check_output_directory(cfg)
         import fcntl
 
         state_dir = Path.cwd() / "config"

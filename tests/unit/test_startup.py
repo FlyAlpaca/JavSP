@@ -110,3 +110,12 @@ def test_database_failure_stops_before_model_and_scan(tmp_path, monkeypatch):
             pytest.fail('启动失败不能扫描')
     assert isinstance(error.value.__cause__, RuntimeError)
     assert isinstance(error.value.__cause__.__cause__, OSError)
+
+
+def test_missing_output_directory_stops_before_network(tmp_path, monkeypatch):
+    cfg = load_config(["--oscanner.input_directory", str(tmp_path),
+                       "--osummarizer.path.output_directory", str(tmp_path / "missing")])
+    monkeypatch.setattr(startup, "check_for_updates", lambda: pytest.fail("不应联网检查版本"))
+    with pytest.raises(startup.StartupError, match="输出目录"):
+        startup.prepare_startup(cfg)
+    assert not (tmp_path / "missing").exists()

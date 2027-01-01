@@ -174,9 +174,13 @@ def test_real_service_lifecycle_and_temporary_pause(client):
     assert action("start").ok
     assert action("start").status_code == 422
     wait_state(client, "idle")
+    assert client("action", {"command": "scan", "revision": "stale"}).status_code == 409
+    assert action("scan").ok
+    assert wait_state(client, "idle")["current"]["service.scan_interval"] == 0
     assert action("pause").ok
     assert wait_state(client, "paused")["seconds"] is None
     assert path.read_bytes() == original and not client("history").json()["items"]
+    assert action("scan").status_code == 422
     assert action("continue").ok
     wait_state(client, "idle")
     saved = client("save", {"revision": saved["revision"], "changes": {
@@ -375,3 +379,53 @@ def test_restart_requires_unchanged_confirmed_configuration(manager):
     manager.process.is_alive = lambda: False
     manager.tick()
     assert manager.process is None and manager.state == "error" and "配置已修改" in manager.error
+
+
+def test_scan_requires_idle_service_and_rejects_second_request(manager, monkeypatch):
+    manager.store.path.parent.mkdir(exist_ok=True)
+    cfg = manager.store.save("new", {"service.mode": "service"}, [])
+    token = manager.store.describe()["revision"]
+    manager.current = manager.saved = cfg
+    manager.process = object()
+    monkeypatch.setattr(manager, "tick", lambda: None)
+    sent = []
+    monkeypatch.setattr(manager, "_send", sent.append)
+    for state in ("running", "preparing", "paused"):
+        manager.state = state
+        with pytest.raises(SettingsError):
+            manager.action("scan", token)
+    manager.state = "idle"
+    manager.action("scan", token)
+    assert manager.status()["state"] == "scanning"
+    with pytest.raises(SettingsError):
+        manager.action("scan", token)
+    assert sent == ["scan"]
+    manager._message({"kind": "scanned", "error": "扫描失败"})
+    assert manager.status()["state"] == "idle" and manager.status()["error"] == "扫描失败"
+    manager._message({"kind": "scanned", "error": ""})
+    assert not manager.status()["error"]
+
+
+def test_output_mount_validation_preview_and_previous_library(manager):
+    manager.initial = manager.store.config(None)
+    root = manager.initial.scanner.input_directory
+    library = root / "library"
+    library.mkdir()
+    key = "summarizer.path.output_directory"
+    store = manager.store
+    for path in (root / "missing", Path.cwd() / "models", Path.cwd(), Path.cwd() / "other"):
+        if path.name == "other":
+            path.mkdir()
+        with pytest.raises(SettingsError, match="输出目录"):
+            store.save("new", {key: str(path)}, [], guard=manager.guard)
+        assert store.read_file() is None
+    changes = {key: str(library)}
+    sample = store.prepare("new", changes, [])[3]
+    assert Path(sample["directory"]).is_relative_to(library / "#整理完成")
+    assert not list(library.iterdir())
+    manager.saved = store.save("new", changes, [], guard=manager.guard)
+    token = store.describe()["revision"]
+    with pytest.raises(SettingsError, match="原输出目录"):
+        store.save(token, {}, [key], guard=manager.guard)
+    cfg = store.save(token, {"scanner.ignored_folder_name_pattern": ["^library$"]}, [key], guard=manager.guard)
+    assert cfg.summarizer.path.output_directory is None

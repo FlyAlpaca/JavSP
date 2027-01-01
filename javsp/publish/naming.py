@@ -69,7 +69,8 @@ def _validate_paths(paths, cfg, cache):
 
 def generate_names(movie: Movie, cfg, *, base_dir=None):
     """按模板生成路径，必要时仅缩短路径字段，保留完整元数据。"""
-    base_dir = Path(base_dir or Path.cwd()).resolve()
+    directory = cfg.summarizer.path.output_directory
+    base_dir = Path(directory or base_dir or Path.cwd()).resolve()
     info = movie.info
     original = info.get_info_dic(cfg)
     actors = info.actress or []
@@ -88,6 +89,8 @@ def generate_names(movie: Movie, cfg, *, base_dir=None):
     def render():
         if cfg.summarizer.move_files:
             save_dir = os.path.normpath(str(base_dir / cfg.summarizer.path.output_folder_pattern.format(**values))).strip()
+            if directory and not Path(save_dir).resolve().is_relative_to(base_dir):
+                raise ValueError("模板生成的路径超出输出目录")
             basename = cfg.summarizer.path.basename_pattern.format(**values).strip()
         else:
             save_dir = os.path.dirname(movie.files[0])

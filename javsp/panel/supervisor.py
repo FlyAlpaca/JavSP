@@ -23,7 +23,7 @@ class Supervisor:
         self.current = self.saved = self.remaining = self.initial = None
         self.state = "setup"
         self.intent = self.deadline = None
-        self.error = ""
+        self.error = self.scan_error = ""
         self.blocked = self.stopping = False
         self.exit_code = 0
         self.reset_stats()
@@ -93,6 +93,7 @@ class Supervisor:
         self.current = self.saved = cfg
         self.state, self.intent, self.deadline = "preparing", None, None
         self.error, self.finished = "", None
+        self.scan_error = ""
         self.resuming = bool(previous)
 
     def _send(self, update):
@@ -137,7 +138,7 @@ class Supervisor:
             else:
                 self.state = "paused"
             return
-        if command not in {"start", "continue", "restart"}:
+        if command not in {"start", "continue", "restart", "scan"}:
             raise SettingsError("不支持的运行操作")
         raw = self.store.read_file()
         if token != revision(raw):
@@ -145,7 +146,15 @@ class Supervisor:
         if raw is None:
             raise SettingsError("请先保存配置")
         cfg = self.store.config(raw)
-        if command == "restart":
+        if command == "scan":
+            if self.intent or not self.process or self.state != "idle" or self.current.service.mode != "service":
+                raise SettingsError("仅常驻服务空闲时可立即扫描")
+            if changed(self.current, cfg) & (RESTART | RESCAN):
+                raise SettingsError("扫描范围尚未生效，请先应用配置或重启整理服务")
+            check_directories(self.current)
+            self._send("scan")
+            self.state = "scanning"
+        elif command == "restart":
             if self.intent or not self.process or self.current.service.mode != "service":
                 raise SettingsError("只能在常驻服务运行时请求重启")
             check_directories(cfg)
@@ -164,6 +173,10 @@ class Supervisor:
         if kind in ("idle", "scanning", "preparing"):
             self.state = kind
             self.active.clear()
+        elif kind == "scanned":
+            if self.state == "scanning":
+                self.state = "idle"
+            self.scan_error = event["error"]
         elif kind == "start":
             if not self.resuming:
                 self.reset_stats()
@@ -256,7 +269,8 @@ class Supervisor:
         if self.saved and self.saved.web.port != self.port:
             pending.add("web.port")
         return {
-            "state": "blocked" if self.blocked else self.intent or self.state, "error": self.error,
+            "state": "blocked" if self.blocked else self.intent or self.state,
+            "error": self.error or (self.scan_error if self.state == "idle" else ""),
             "total": self.total, "success": self.success, "failed": self.failed,
             "active": list(self.active.values()), "failures": list(self.failures), "warnings": self.warnings,
             "seconds": remaining, "pending": sorted(pending), "current": current,

@@ -1,4 +1,4 @@
-import {esc, icon, same, MOVE, LINK, DIR, MODEL, MODE, ROOT, PROXY, SIZE, common, groupIcons, human, methodLabel,
+import {esc, icon, same, MOVE, LINK, DIR, MODEL, MODE, ROOT, OUTPUT, PROXY, SIZE, common, groupIcons, human, methodLabel,
   diffRows, vars, field, parseInput, templated} from "./fields.js";
 
 const $ = s => document.querySelector(s);
@@ -171,6 +171,8 @@ function duration(seconds) {
 function dashboard() {
   const s=status;
   const cfg=s.current[MODE]?s.current:data.values;
+  const settings=s.running?cfg:data.values;
+  const overview=[[ROOT,"扫描目录"],[OUTPUT,"输出目录"],[MOVE,"整理方式"],[MODEL,"翻译模型"],["concurrency.movies","影片并发"]];
   const count=s.success+s.failed, error=["error","blocked"].includes(s.state);
   const title=s.state==="done" && s.failed===0?"整理完成":names[s.state];
   const controls=[];
@@ -179,12 +181,16 @@ function dashboard() {
     if (s.running) {
       if (s.current[MODE]==="service" && s.pending.some(k=>[MODE,ROOT].includes(k)))
         controls.push(button("重启整理服务","restart","primary","history"));
+      else if (s.current[MODE]==="service" && s.state==="idle")
+        controls.push(button("立即扫描","scan","primary","search"));
+      else if (s.state==="scanning")
+        controls.push('<button class="primary" disabled>扫描中…</button>');
       controls.push(button("暂停整理","pause","secondary","pause"));
     } else if (s.state==="paused") {
       if (!s.rescan) controls.push(button(s.resume?"继续本批":"继续运行","continue","primary","play"));
       if (s.resume) controls.push(button("重新扫描","start","secondary","history"));
     } else {
-      controls.push(button(s.state==="done"?"再次整理":"开始运行","start","primary","play"));
+      controls.push(button(s.state==="done"?"重新扫描":"开始运行","start","primary","play"));
       if (s.seconds!==null) controls.push(button("暂停退出","pause","secondary","pause"));
     }
   }
@@ -213,8 +219,11 @@ function dashboard() {
     ${s.pending.length?panel("待生效设置",diffRows(s.pending,data.labels,s.current,s.desired,timing(s.desired))):""}
     <div class="columns">
       ${panel("当前任务",tasks?`<ul>${tasks}</ul>`:`<div class="empty">${icon("folder")}<p>暂无在途任务</p></div>`)}
-      ${panel(s.running?"运行配置":data.first||data.error?"待确认配置":"已保存配置",`<ul>${[[ROOT,"扫描目录"],[MOVE,"整理方式"],[MODEL,"翻译模型"],["concurrency.movies","影片并发"]].map(
-        ([key,label])=>`<li><span>${label}</span><b>${esc(key===MOVE?methodLabel(s.running?cfg:data.values):human(key,(s.running?cfg:data.values)[key]))}</b></li>`
+      ${panel(s.running?"运行配置":data.first||data.error?"待确认配置":"已保存配置",`<ul class="overview">${overview.map(
+        ([key,label])=>{
+          const value=key===MOVE?methodLabel(settings):key===OUTPUT&&!settings[MOVE]?"原地整理":human(key,settings[key]);
+          return `<li><span>${label}</span><b>${esc(value)}</b></li>`;
+        }
       ).join("")}</ul>`,button("编辑","settings","text","settings"))}
     </div>${failures?panel("失败原因"+(s.failed>50?"（最近 50 条）":""),`<ul>${failures}</ul>`):""}`;
 }
@@ -314,8 +323,9 @@ function bar() {
     if (pending) pending.hidden=!(status.pending.includes(key) || (key===MOVE && status.pending.includes(LINK)));
     el.classList.toggle("changed",changed);
     el.classList.toggle("invalid",invalid.has(key));
-    const meta=el.querySelector(".field-meta");
-    meta.hidden=!(changed || meta.hasAttribute("data-custom"));
+    const restore=el.querySelector("[data-reset]");
+    if (restore) restore.hidden=!invalid.has(key) && same(draft[key],data.defaults[key]) &&
+      (key!==MOVE || same(draft[LINK],data.defaults[LINK]));
   }
 }
 async function showHistory() {
@@ -353,14 +363,8 @@ async function confirmSave() {
   const {values}=await api("preview",payload);
   if (!data || dialog.open || invalid.size || !same(payload,form())) return toast("设置已变化，请重新确认");
   const changes=dirty();
-  const details=diffRows(changes,data.labels,data.values,values,timing(values));
-  const note=data.error?"此次会备份并替换损坏的配置文件，请确认已检查所有设置。":
-    data.first?"首次保存后，本次容器会等待你点击运行。下次启动会自动运行。":
-    "保存后，当前批次继续使用原整理规则。";
-  const risk=values[MOVE] && !values[LINK] && values[MODE]==="batch" &&
-    (data.first || data.error || changes.some(k=>[MOVE,LINK,MODE,ROOT,DIR,SIZE].includes(k)));
-  modal("确认保存",`<p class="muted">${note}</p>${risk?'<p class="note danger">批处理移动整理可能清理来源残留，即使没有待处理影片。</p>':""}
-    ${details||diffRows([MODE,ROOT,MOVE,LINK,MODEL],data.labels,data.defaults,values,timing())}`,"确认保存",async()=>{
+  const labels=timing(values);
+  async function save() {
     const saved=await api("save",payload);
     const initial=data.first||data.error;
     adopt(saved.settings);
@@ -368,12 +372,31 @@ async function confirmSave() {
     notice.hidden=true;
     if (initial) location.hash="status";
     render();
-    toast(status.pending.length?"已保存，生效情况见状态页":"配置已保存");
-  });
+    toast(status.pending.length || status.error?"已保存，生效情况见状态页":"配置已保存");
+  }
+  if (!data.error && !data.first && changes.length && !["pausing","restarting","blocked"].includes(status.state)
+      && changes.every(k=>labels[k]==="立即生效")) {
+    busy=app.inert=true;
+    try {await save();} finally {busy=app.inert=false;}
+    return;
+  }
+  const details=diffRows(changes,data.labels,data.values,values,labels);
+  const note=data.error?"此次会备份并替换损坏的配置文件，请确认已检查所有设置。":
+    data.first?"首次保存后，本次容器会等待你点击运行。下次启动会自动运行。":
+    "保存后，当前批次继续使用原整理规则。";
+  const risk=values[MOVE] && !values[LINK] && values[MODE]==="batch" &&
+    (data.first || data.error || changes.some(k=>[MOVE,LINK,MODE,ROOT,OUTPUT,DIR,SIZE].includes(k)));
+  modal("确认保存",`<p class="muted">${note}</p>${risk?'<p class="note danger">批处理移动整理可能清理来源残留，即使没有待处理影片。</p>':""}
+    ${details||diffRows([MODE,ROOT,OUTPUT,MOVE,LINK,MODEL],data.labels,data.defaults,values,timing())}`,"确认保存",save);
 }
-function action(cmd) {
+async function action(cmd) {
   if (cmd==="pause") return sendAction(cmd);
   if (dirty().length || data.first || data.error) return toast("请先保存或撤销修改");
+  if (cmd==="scan") {
+    busy=true;
+    try {await sendAction(cmd);} finally {busy=false;}
+    return;
+  }
   const isResume=cmd==="continue" && status.resume;
   const batch=data.values[MODE]==="batch";
   const text=isResume?"重新核对文件后，仅继续处理本批剩余影片。":
@@ -388,7 +411,7 @@ function action(cmd) {
 async function sendAction(command) {
   status=await api("action",{command,revision:data.revision});
   if (page==="status") app.innerHTML=dashboard();
-  toast("已提交操作");
+  toast(command==="scan"?"已请求立即扫描":"已提交操作");
 }
 
 function update(k,v) {
@@ -480,7 +503,7 @@ document.addEventListener("click",async event=>{
         render();
         toast("已恢复配置");
       });
-    } else if (["pause","start","continue","restart"].includes(cmd)) await action(cmd);
+    } else if (["pause","start","continue","restart","scan"].includes(cmd)) await action(cmd);
     else if (key||clear) {
       if (key) setDefault(key);
       else update(clear,null);

@@ -161,7 +161,7 @@ def wait_for(conn, kind):
     pytest.fail(f"未收到 {kind}")
 
 
-def service_child(cfg, control):
+def service_child(cfg, control, without_events=False):
     # 与面板一致，独立的单线程调度器按需 fork，测试替身在子进程内安装。
     def prepare(settings):
         runtime = RuntimeContext.create(settings)
@@ -177,6 +177,9 @@ def service_child(cfg, control):
                 time.sleep(0.01)
         return MovieInfo(movie, title="Example", cover=str(Path("cover.jpg").resolve()), uncensored=False)
 
+    if without_events:
+        # 模拟网络挂载未上报写入事件。保持真实调度器、控制管道及稳定时间复查。
+        service.Watcher.add = lambda *args, **kwargs: True
     service.queue.STABLE_TIME = 0.05
     startup.prepare_startup = prepare
     dispatcher.lookup = lookup
@@ -184,19 +187,28 @@ def service_child(cfg, control):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="inotify")
-def test_service_control_wakes_idle_worker_and_switches_config(scene):
+@pytest.mark.parametrize("manual", [False, True])
+def test_service_control_wakes_idle_worker_and_switches_config(scene, manual):
     runtime = scene(1, count=1)
     cfg = runtime.cfg.model_copy(update={"service": service_settings(runtime.cfg, 0)})
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe()
     control = RunControl(child, ctx.RawValue("b"), ctx.RawValue("b"))
-    process = ctx.Process(target=service_child, args=(cfg, control))
+    process = ctx.Process(target=service_child, args=(cfg, control, manual))
     process.start()
     child.close()
     try:
         wait_for(parent, "idle")
         assert wait_for(parent, "result")["success"]
         wait_for(parent, "idle")
+        if manual:
+            parent.send("scan")
+            assert not wait_for(parent, "scanned")["error"]
+            (runtime.root / "ABC-888.mp4").write_bytes(b"film")
+            parent.send("scan")
+            assert not wait_for(parent, "scanned")["error"]
+            assert wait_for(parent, "result")["success"]
+            wait_for(parent, "idle")
         new = cfg.model_copy(update={
             "service": service_settings(cfg, 90),
             "scanner": cfg.scanner.model_copy(update={"filename_extensions": [".mkv"]}),
@@ -207,6 +219,8 @@ def test_service_control_wakes_idle_worker_and_switches_config(scene):
         assert wait_for(parent, "interval")["seconds"] == 90
         assert wait_for(parent, "applied")["cfg"] == new
         (runtime.root / "ABC-999.mkv").write_bytes(b"film")
+        if manual:
+            parent.send("scan")
         assert wait_for(parent, "result")["success"]
         wait_for(parent, "idle")
         assert len(list(runtime.root.rglob("new.nfo"))) == 1
@@ -259,3 +273,31 @@ def test_service_pause_allows_current_commit_and_does_not_dispatch_the_rest(scen
 
 def service_settings(cfg, interval):
     return cfg.service.model_copy(update={"mode": "service", "scan_interval": interval})
+
+
+@pytest.mark.parametrize("method", ["move", "link", "local"])
+def test_separate_output_uses_same_transaction_and_skips_library(scene, method):
+    runtime = scene(1, method, count=1)
+    library = runtime.root / "library"
+    library.mkdir()
+    existing = library / "ABC-999.mp4"
+    if method != "local":
+        existing.write_bytes(b"previous movie")
+    runtime.cfg = validate_config_data({
+        "scanner": {"input_directory": str(runtime.root), "minimum_size": 1},
+        "summarizer": {
+            "move_files": method != "local", "path": {"hard_link": method == "link", "output_directory": str(library)},
+        },
+    })
+    events = []
+    control = RunControl(SimpleNamespace(send=events.append), SimpleNamespace(value=False), None)
+    assert run_batch(runtime, control) == 0
+    assert sum(e["kind"] == "result" for e in events) == 1
+    source = runtime.root / "ABC-100" / "ABC-100.mp4"
+    assert source.exists() == (method != "move")
+    if method == "local":
+        assert source.with_name("movie.nfo").exists() and not list(library.iterdir())
+    else:
+        target, = (library / "#整理完成").rglob("ABC-100.mp4")
+        assert target.read_bytes() == b"film" and target.with_name("movie.nfo").exists()
+        assert existing.read_bytes() == b"previous movie"

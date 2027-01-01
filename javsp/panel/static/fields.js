@@ -4,11 +4,12 @@ export const esc = text => String(text ?? "").replace(/[&<>"']/g, c =>
 export const icon = name => `<svg aria-hidden="true"><use href="/assets/icons.svg#${name}"/></svg>`;
 export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export const MOVE = "summarizer.move_files", LINK = "summarizer.path.hard_link";
+export const OUTPUT = "summarizer.path.output_directory";
 export const DIR = "summarizer.path.output_folder_pattern", MODEL = "translator.model";
 export const MODE = "service.mode", ROOT = "scanner.input_directory", PROXY = "network.proxy_server";
 export const ENGINE = "summarizer.cover.crop.engine", EXTRAS = "summarizer.extra_fanarts.enabled";
 export const SIZE = "scanner.minimum_size", INTERVAL = "service.scan_interval";
-export const common = [MODE, INTERVAL, ROOT, MOVE, "summarizer.match_subtitles", "scanner.skip_nfo_dir", EXTRAS, MODEL];
+export const common = [MODE, INTERVAL, ROOT, OUTPUT, MOVE, "summarizer.match_subtitles", "scanner.skip_nfo_dir", EXTRAS, MODEL];
 export const groupIcons = ["settings","folder","tag","doc","image","language","globe","tag","chip","settings","system"];
 export const method = v => !v[MOVE] ? "local" : v[LINK] ? "link" : "move";
 const methods = {move:"移动整理", link:"硬链接整理", local:"原地整理"};
@@ -22,7 +23,8 @@ const choices = {
 const notes = {
   [ROOT]: "填写容器内路径，例如 /media。不要使用宿主机路径。",
   [INTERVAL]: "设为 0 关闭定时扫描，仍监听文件事件。",
-  [DIR]: "相对于扫描目录。建议保留独立的固定输出目录。",
+  [OUTPUT]: "留空跟随扫描目录。独立挂载时填写容器内路径，例如 /output。",
+  [DIR]: "相对于输出目录。未指定输出目录时以扫描目录为准。",
   [PROXY]: "替换时输入完整地址，原地址不会回显。支持 HTTP、HTTPS 和 SOCKS5。",
   [SIZE]: "仅处理达到门槛的文件。批处理移动整理可能清理更小的文件。",
   "scanner.skip_nfo_dir": "只影响扫描，不能保护目录中的残留文件免于清理。",
@@ -67,6 +69,7 @@ function units(k, v) {
   return [v,"",1];
 }
 export function human(k, v) {
+  if (k === OUTPUT && !v) return "跟随扫描目录";
   if (k === PROXY) return v ? "已设置（隐藏）" : "未设置";
   if (choices[k]) return choices[k][v ?? ""] ?? v;
   if (Array.isArray(v)) return v.map(x => k==="r18dev.required_keys" ? keys[x] || x : x).join("、") || "空";
@@ -89,6 +92,7 @@ function select(k, v, items, label, disabled) {
 }
 function input(k, v, label, cfg, disabled) {
   const attrs = `data-key="${k}" aria-label="${esc(label)}" ${disabled}`;
+  if (k === OUTPUT) return `<input type="text" ${attrs} spellcheck="false" placeholder="默认跟随扫描目录" value="${esc(v)}">`;
   if (k === MOVE) return select(k, method(cfg), methods, label, disabled);
   if (choices[k]) return select(k,v,choices[k],label,disabled);
   if (k === PROXY) return `<div class="proxy"><input type="password" autocomplete="new-password" spellcheck="false"
@@ -117,11 +121,10 @@ export function field(k, data, cfg, dirty, status) {
   const v = cfg[k], label = data.labels[k], isMethod = k === MOVE;
   const lock = data.locks[k] || (isMethod && data.locks[LINK]);
   const inactive = (k === INTERVAL && cfg[MODE] !== "service") ||
-    (!cfg[MOVE] && [DIR,"summarizer.path.basename_pattern","summarizer.match_subtitles"].includes(k)) ||
+    (!cfg[MOVE] && [OUTPUT,DIR,"summarizer.path.basename_pattern","summarizer.match_subtitles"].includes(k)) ||
     (!cfg[EXTRAS] && k === "summarizer.extra_fanarts.scrap_interval") ||
     (!cfg[ENGINE] && k === "summarizer.cover.crop.on_id_pattern");
   const disabled = lock || inactive ? "disabled" : "";
-  const custom = data.custom.includes(k) || (isMethod && data.custom.includes(LINK));
   const changed = dirty.includes(k) || (isMethod && dirty.includes(LINK));
   const pending = status.pending.includes(k) || (isMethod && status.pending.includes(LINK));
   const wide = !(choices[k] || isMethod || typeof v === "number" || typeof v === "boolean" && k !== PROXY || duration(k));
@@ -140,16 +143,16 @@ export function field(k, data, cfg, dirty, status) {
     `<label><input type="checkbox" data-key="${k}" value="${esc(x)}" ${disabled} ${v.includes(x)?"checked":""}>${esc(keys[x]||x)}</label>`
   ).join("")}</div>` : input(k,v,label,cfg,disabled);
   const fallback = isMethod ? methodLabel(data.defaults) : human(k,data.defaults[k]);
+  const showValue = !templated(k) && !Array.isArray(data.defaults[k]) && String(fallback).length<=12;
+  const resetLabel = showValue ? `恢复默认 (${fallback})` : "恢复默认";
   return `<div class="field ${wide?"wide":""} ${inactive?"inactive":""} ${changed?"changed":""}" data-field="${k}">
     <div class="caption"><strong>${esc(label)}</strong>
       <span class="when">${esc(data.timing[k])}</span>
       ${lock?`<small>${icon("lock")}${esc(lock)}覆盖</small>`:`<small class="pending" ${pending?"":"hidden"}>待生效</small>`}
+      ${!lock && !inactive?`<button class="text" data-reset="${k}" hidden>${esc(resetLabel)}</button>`:""}
       ${note?`<p class="${isMethod && method(cfg)==="move" && cfg[MODE]==="batch"?"warning":""}">${esc(note)}</p>`:""}
     </div>
     <div class="field-input">${controls}</div>
-    <div class="field-meta" ${custom?"data-custom":""} ${custom||changed?"":"hidden"}>
-      <span>默认 · ${esc(fallback)}</span>
-      ${!lock?`<button class="text" data-reset="${k}">恢复默认</button>`:""}</div>
   </div>`;
 }
 export function parseInput(el, data) {
@@ -163,6 +166,7 @@ export function parseInput(el, data) {
   if (k==="r18dev.required_keys") return [...el.closest(".checks").querySelectorAll(":checked")].map(x=>x.value);
   if (el.type==="checkbox") return el.checked;
   if (k===PROXY && !v) return data.values[k];
+  if (k===OUTPUT) return v.trim() || null;
   if (k===ENGINE) return v || null;
   if (k==="scanner.filename_extensions") return v.split(/[\s,，]+/).filter(Boolean);
   if (el.dataset.index) return [...el.closest(".field-input").querySelectorAll("input")].map(x=>x.value);
