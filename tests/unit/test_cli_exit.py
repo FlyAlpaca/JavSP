@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from javsp import __main__ as cli
+from javsp import startup
 from javsp.cli import print_summary, summarize_batch
 from javsp.config import Cfg, load_config
 from javsp.datatype import Movie, MovieInfo
@@ -19,6 +20,7 @@ from javsp.workflow.pipeline import JobRunner
 @pytest.mark.parametrize("failed, code", [(0, 0), (1, 1), (3, 1)])
 def test_entry_returns_failure_status(tmp_path, monkeypatch, failed, code):
     cfg = SimpleNamespace(
+        service=SimpleNamespace(mode="batch"),
         other=SimpleNamespace(debug=False),
         scanner=SimpleNamespace(input_directory=str(tmp_path)),
         translator=object(),
@@ -28,14 +30,14 @@ def test_entry_returns_failure_status(tmp_path, monkeypatch, failed, code):
     runtime = SimpleNamespace(cfg=cfg, root=tmp_path, translator=object())
     monkeypatch.setattr(cli, "setup_filemove_log", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "print_summary", lambda *a: None)
-    monkeypatch.setattr(cli, "startup_context", lambda cfg: nullcontext(runtime))
+    monkeypatch.setattr(startup, "startup_context", lambda cfg: nullcontext(runtime))
     batch = BatchResult(3)
     for index in range(3):
         movie = Movie(f"ABC-{index + 123}")
         movie.info = MovieInfo(movie)
         error = JobError(movie.dvdid, Stage.CRAWL, ValueError("failed")) if index < failed else None
         batch.jobs.append(JobResult(movie, output=None if error else OutputResult(movie), error=error))
-    monkeypatch.setattr(cli, "Pipeline", lambda *a, **kw: SimpleNamespace(run=lambda *a, **kw: batch))
+    monkeypatch.setattr("javsp.workflow.pipeline.Pipeline", lambda *a, **kw: SimpleNamespace(run=lambda *a, **kw: batch))
     monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as exc:
         cli.entry()
@@ -44,12 +46,13 @@ def test_entry_returns_failure_status(tmp_path, monkeypatch, failed, code):
 
 def test_entry_with_missing_directory_exits_without_prompt(tmp_path, monkeypatch):
     cfg = SimpleNamespace(
+        service=SimpleNamespace(mode="batch"),
         other=SimpleNamespace(debug=False),
         scanner=SimpleNamespace(input_directory=tmp_path / "missing"),
         translator=object(),
     )
     monkeypatch.setattr(cli, "load_config", lambda: cfg)
-    monkeypatch.setattr(cli, "startup_context", lambda cfg: (_ for _ in ()).throw(cli.StartupError("扫描目录不存在")))
+    monkeypatch.setattr(startup, "startup_context", lambda cfg: (_ for _ in ()).throw(startup.StartupError("扫描目录不存在")))
     monkeypatch.setattr("builtins.input", lambda *args: pytest.fail("容器批处理不应提示选目录"))
     with pytest.raises(SystemExit) as exc:
         cli.entry()
@@ -69,7 +72,7 @@ def test_model_startup_failure_precedes_media_scan(monkeypatch):
 
     monkeypatch.setattr("javsp.startup.prepare_startup", lambda _: SimpleNamespace(root="/media", translator=None))
     monkeypatch.setattr("javsp.startup.LocalTranslator", lambda _, **kw: FailedTranslator())
-    monkeypatch.setattr(cli, "Pipeline", lambda *_args, **_kwargs: pytest.fail("不应扫描媒体目录"))
+    monkeypatch.setattr("javsp.workflow.pipeline.Pipeline", lambda *_args, **_kwargs: pytest.fail("不应扫描媒体目录"))
     with pytest.raises(RuntimeError, match="model unavailable"):
         cli.entry()
 
@@ -188,7 +191,7 @@ def test_failure_summary_does_not_hide_crawl_error_without_source_details(capsys
 @pytest.mark.parametrize("argv", [["--dry-run"], ["--osummarizer.move_file", "false"], ["--oscanner.input_directory", ""]])
 def test_bad_arguments_never_prepare_or_scan(monkeypatch, argv):
     monkeypatch.setattr(sys, "argv", ["javsp", *argv])
-    monkeypatch.setattr(cli, "startup_context", lambda cfg: pytest.fail("无效参数不应准备资源"))
+    monkeypatch.setattr(startup, "startup_context", lambda cfg: pytest.fail("无效参数不应准备资源"))
     with pytest.raises(SystemExit) as error:
         cli.entry()
     assert error.value.code == 1

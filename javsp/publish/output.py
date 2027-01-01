@@ -45,6 +45,7 @@ class OutputExecutor:
     def __init__(self, cfg, on_event=None, *, cleanup_empty_dirs=True, resources=None):
         self.cfg, self.on_event = cfg, on_event
         self.cleanup_empty_dirs = cleanup_empty_dirs
+        self.before_commit = None
         self.resources = resources
         self.stage = Stage.PREPARE
         self.committed_result = None
@@ -201,6 +202,8 @@ class OutputExecutor:
                 self._emit(movie, Stage.COMMIT)
                 if self.resources:
                     locks.enter_context(self.resources.output_lock)
+                if self.before_commit:
+                    self.before_commit(plan)
                 for operation in plan.operations:
                     if not operation.skip:
                         tx.check(operation.source, operation.source_stamp)

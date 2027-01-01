@@ -241,13 +241,18 @@ class Pipeline:
         base = getattr(self.runtime, "base_dir", None)
         resources = (base / "config" if base else None, getattr(self.runtime, "database_path", None))
         cleanup = SourceCleanup(root, self.cfg, scan, protected_paths=resources)
+        batch = self.run_selected(root, scan.movies, review, on_result)
+        batch.scan = scan
+        cleanup.run(batch)
+        return batch
+
+    def run_selected(self, root, movies, review=None, on_result=None, *, before_commit=None) -> BatchResult:
+        """复用单片及批次执行器，仅处理已选影片，不清理扫描目录中的其他文件。"""
         if review:
-            review(scan.movies, root)
+            review(movies, root)
         runner = JobRunner(
             self.cfg, self.on_event, translator=self.translator, runtime=self.runtime, root=root,
             executor=OutputExecutor(self.cfg, cleanup_empty_dirs=False),
         )
-        batch = runner.run_batch(scan.movies, on_result)
-        batch.scan = scan
-        cleanup.run(batch)
-        return batch
+        runner.executor.before_commit = before_commit
+        return runner.run_batch(movies, on_result)

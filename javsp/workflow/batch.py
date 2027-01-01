@@ -80,6 +80,7 @@ class ConcurrentBatch:
                         resources=resources, task_id=str(submitted + 1),
                     )
                     runner.executor.cleanup_empty_dirs = self.runner.executor.cleanup_empty_dirs
+                    runner.executor.before_commit = self.runner.executor.before_commit
                     active[submitted] = (runner, pool.submit(prepare, runner, movies[submitted]))
                     submitted += 1
                 runner, future = active[index]

@@ -13,6 +13,7 @@ from PIL import Image
 from javsp.config import load_config
 from javsp.crawl import dispatcher
 from javsp.datatype import Movie, MovieInfo
+from javsp.runtime import RuntimeContext
 from javsp.workflow.models import Stage
 from javsp.workflow.pipeline import JobRunner, Pipeline
 
@@ -857,3 +858,83 @@ def test_empty_batch_keeps_active_config_and_caches_under_scan_root(tmp_path, se
     assert batch.exit_code == 0 and not (root / "old.txt").exists()
     assert custom.read_text() == settings
     assert all(path.read_bytes() == b"active" for path in resources)
+
+
+@pytest.mark.parametrize("mode", ["move", "hardlink", "inplace"])
+def test_service_selects_only_ready_movies_and_preserves_residuals(scene, tmp_path, mode):
+    from javsp.service.queue import Queue
+    from javsp.service.worker import run_selected
+
+    cfg, source, calls = scene
+    if mode == "inplace":
+        cfg = cfg.model_copy(update={"summarizer": cfg.summarizer.model_copy(update={"move_files": False})})
+    if mode == "hardlink":
+        path = cfg.summarizer.path.model_copy(update={"hard_link": True, "output_folder_pattern": str(source / "{num}")})
+        cfg = cfg.model_copy(update={"summarizer": cfg.summarizer.model_copy(update={"path": path})})
+    runtime = RuntimeContext(cfg, tmp_path, root=source, translator=object())
+    first = source / "ABC-123.mp4"
+    parent = source / "waiting"
+    parent.mkdir()
+    key = str(first.rename(parent / first.name))
+    (source / "old.nfo").write_bytes(b"stay")
+    state = tmp_path / "state.json"
+    tasks = Queue(cfg, source, state)
+    tasks.scan()
+    active = {key: tasks.pending[key]}
+    results, aborted = run_selected(runtime, active, tmp_path / "pause")
+    assert not aborted and results[0][:2] == (key, "success")
+    assert calls == ["ABC-123"]
+    assert parent.exists() == (mode != "move")
+    assert (source / "old.nfo").read_bytes() == b"stay"
+    assert (source / "ABC-124.mp4").is_file()
+    tasks.complete(active, results)
+    restarted = Queue(cfg, source, state)
+    restarted.scan()
+    assert list(restarted.pending) == [str(source / "ABC-124.mp4")]
+
+
+@pytest.mark.parametrize("concurrent", [True, False])
+def test_service_rechecks_before_commit_and_rolls_back_staging(scene, tmp_path, monkeypatch, concurrent):
+    from javsp.publish.output import OutputExecutor
+    from javsp.service.queue import Queue
+    from javsp.service.worker import run_selected
+
+    cfg, source, _ = scene
+    if concurrent:
+        cfg = concurrent_config(cfg)
+    tasks = Queue(cfg, source, tmp_path / "state.json")
+    tasks.scan()
+    original = OutputExecutor.commit
+
+    def changed(self, prepared):
+        Path(prepared.plan.movie.files[0]).with_suffix(".srt").write_text("new")
+        return original(self, prepared)
+
+    monkeypatch.setattr(OutputExecutor, "commit", changed)
+    runtime = RuntimeContext(cfg, tmp_path, root=source, translator=object())
+    results, aborted = run_selected(runtime, tasks.pending, tmp_path / "pause")
+    assert not aborted and [status for _, status, _ in results] == ["changed", "changed"]
+    assert len(list(source.glob("*.mp4"))) == len(list(source.glob("*.srt"))) == 2
+    assert not list(tmp_path.rglob("*.nfo")) and not list(tmp_path.rglob(".javsp-*"))
+
+
+def test_service_pauses_after_incomplete_recovery(scene, tmp_path, monkeypatch):
+    from javsp.service.queue import Queue
+    from javsp.service.worker import run_selected
+
+    cfg, source, _ = scene
+    tasks = Queue(cfg, source, tmp_path / "state.json")
+    tasks.scan()
+    pause = tmp_path / "pause"
+    original = transaction.FileTransaction.publish
+
+    def conflict(tx, staged, target, stamp):
+        original(tx, staged, target, stamp)
+        Path(target).write_bytes(b"external content")
+        raise OSError("publish")
+
+    monkeypatch.setattr(transaction.FileTransaction, "publish", conflict)
+    runtime = RuntimeContext(cfg, tmp_path, root=source, translator=object())
+    results, aborted = run_selected(runtime, tasks.pending, pause)
+    assert aborted and len(results) == 1 and pause.is_file()
+    assert list(tmp_path.rglob("recovery.json"))

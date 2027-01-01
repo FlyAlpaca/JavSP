@@ -104,9 +104,19 @@ def _subtitle_matches(movie, cfg, video_suffixes, disc_suffixes):
     return exact + fallback, uncertain
 
 
+def matching_subtitles(movie, cfg):
+    video_suffixes, disc_suffixes = {}, {}
+    for index, source in enumerate(movie.files, 1):
+        suffix = f"-CD{index}" if len(movie.files) > 1 else ""
+        stem = Path(source).stem.casefold()
+        video_suffixes[stem] = suffix
+        if disc := _disc_key(stem):
+            disc_suffixes[disc] = suffix
+    return _subtitle_matches(movie, cfg, video_suffixes, disc_suffixes)
+
+
 def _file_operations(movie, cfg, hardlink):
     operations, warnings, occupied = [], [], set()
-    video_suffixes, disc_suffixes = {}, {}
     for index, source in enumerate(movie.files, 1):
         suffix = f"-CD{index}" if len(movie.files) > 1 else ""
         target = os.path.abspath(os.path.join(movie.save_dir, movie.basename + suffix + os.path.splitext(source)[1]))
@@ -117,12 +127,8 @@ def _file_operations(movie, cfg, hardlink):
         if stamp is None or not stat.S_ISREG(stamp[2]):
             raise ValueError(f"影片源文件不存在或不是普通文件: {source}")
         operations.append(FileOperation(source, target, stamp, hardlink))
-        stem = Path(source).stem.casefold()
-        video_suffixes[stem] = suffix
-        if disc := _disc_key(stem):
-            disc_suffixes[disc] = suffix
     if cfg.summarizer.match_subtitles and movie.files:
-        subtitles, uncertain = _subtitle_matches(movie, cfg, video_suffixes, disc_suffixes)
+        subtitles, uncertain = matching_subtitles(movie, cfg)
         for source in uncertain:
             warnings.append(f"字幕归属或分片号不明确，保留源文件: '{source}'")
             operations.append(FileOperation(str(source), str(source), _stamp(source), hardlink, skip=True))

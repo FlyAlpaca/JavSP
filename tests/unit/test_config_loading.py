@@ -138,3 +138,26 @@ def test_unknown_user_and_environment_keys_stop(tmp_path, monkeypatch):
     monkeypatch.setenv("JAVSP_SCANNER__INPUT_DIRECTORY", "")
     with pytest.raises(ValueError, match="input_directory"):
         load_config([])
+
+
+def test_service_settings_precedence(tmp_path, monkeypatch):
+    path = tmp_path / "config.yml"
+    path.write_text("{}", encoding="utf-8")
+    args = ["-c", str(path)]
+    assert load_config(args).service.model_dump() == {"mode": "batch", "scan_interval": 3600}
+    path.write_text("service: {mode: service, scan_interval: 90}", encoding="utf-8")
+    assert load_config(args).service.mode == "service"
+    assert load_config(args).service.scan_interval == 90
+    monkeypatch.setenv("JAVSP_SERVICE__MODE", "batch")
+    monkeypatch.setenv("JAVSP_SERVICE__SCAN_INTERVAL", "0")
+    assert load_config(args).service.model_dump() == {"mode": "batch", "scan_interval": 0}
+    assert load_config([*args, "--oservice.mode", "service", "--oservice.scan_interval", "120"]).service.scan_interval == 120
+
+
+@pytest.mark.parametrize("field,value", [
+    ("mode", "watch"), ("scan_interval", "-1"), ("scan_interval", "1.5"),
+    ("stable_time", "30"), ("multi_cd_wait", "300"), ("idle_timeout", "600"),
+])
+def test_service_rejects_invalid_or_fixed_options(field, value):
+    with pytest.raises(ValueError):
+        load_config(["--oservice." + field, value])

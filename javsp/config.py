@@ -45,6 +45,11 @@ class _Config(BaseConfig, extra="forbid"):
     """拒绝拼写错误，避免意外继承移动、清理等默认行为。"""
 
 
+class Service(_Config):
+    mode: Literal["batch", "service"] = "batch"
+    scan_interval: NonNegativeInt = 3600
+
+
 class Concurrency(_Config):
     movies: PositiveInt = 3
     images: PositiveInt = 3
@@ -302,6 +307,7 @@ def load_config(argv=None):
 class Cfg(_Config):
     # 仅记录实际加载位置以保护文件，不是可配置项。
     _config_path: Path | None = PrivateAttr(default=None)
+    service: Service = Field(default_factory=Service)
     concurrency: Concurrency = Field(default_factory=Concurrency)
     scanner: Scanner
     network: Network

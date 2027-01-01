@@ -1,4 +1,4 @@
-"""JavSP 容器入口：配置初始化和批处理编排。"""
+"""JavSP 容器入口：配置初始化和运行模式选择。"""
 
 import logging
 import signal
@@ -19,13 +19,12 @@ logger = logging.getLogger("main")
 from javsp.cli import ProgressDisplay, print_summary, summarize_batch
 from javsp.config import ConfigLoadError, load_config
 from javsp.datatype import setup_filemove_log
-from javsp.startup import StartupError, startup_context
-from javsp.translate import TranslateError
-from javsp.workflow.pipeline import Pipeline
 
 
 def run_batch(runtime):
     """启动资源就绪后通过统一流水线处理影片。"""
+    from javsp.workflow.pipeline import Pipeline
+
     cfg = runtime.cfg
     root = runtime.root
     setup_filemove_log(cfg, log_dir=root)
@@ -54,6 +53,14 @@ def entry():
         sys.exit(1)
 
     configure_logging(cfg.other.debug)
+
+    if cfg.service.mode == "service":
+        from javsp.service import run_service
+
+        sys.exit(run_service(cfg))
+
+    from javsp.startup import StartupError, startup_context
+    from javsp.translate import TranslateError
 
     def stop_on_term(signum, _frame):
         raise SystemExit(128 + signum)

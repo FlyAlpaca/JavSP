@@ -4,6 +4,7 @@ import ctypes
 import logging
 import os
 import re
+import stat
 from itertools import chain
 from sys import platform
 
@@ -25,7 +26,7 @@ from javsp.workflow.models import ScanResult
 logger = logging.getLogger(__name__)
 
 
-_DISC_MARKER = re.compile(r"(?<![a-z])(?:cd|disc|disk|part)[ ._-]*\d+(?:[ ._-]|$)", re.I)
+_DISC_MARKER = re.compile(r"(?<![a-z])(?:cd|disc|disk|part)[ ._-]*(\d+)(?:[ ._-]|$)", re.I)
 
 
 def _video_identity(path: str, cfg) -> tuple[str, bool]:
@@ -64,7 +65,7 @@ def _possible_parent_slice(path: str, siblings: list[str]) -> bool:
     return False
 
 
-def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
+def _scan_movies(root: str, cfg, result: ScanResult, *, visit=None) -> list[Movie]:
     """获取文件夹内的所有影片的列表（自动探测同一文件夹内的分片）"""
     # 由于实现的限制:
     # 1. 以数字编号最多支持10个分片，字母编号最多支持26个分片
@@ -79,6 +80,8 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
     skip_nfo = cfg.scanner.skip_nfo_dir
 
     def scan_error(error):
+        if visit is not None and isinstance(error, (FileNotFoundError, NotADirectoryError)) and error.filename != root:
+            return  # 常驻扫描期间，子目录可能被移走或被文件替换。
         logger.debug("无法访问文件夹，终止扫描: %s", error)
         raise error
 
@@ -100,14 +103,26 @@ def _scan_movies(root: str, cfg, result: ScanResult) -> list[Movie]:
 
         dirnames[:] = filtered_dirs
 
+        if visit is not None:
+            visit(dirpath, dirnames, filenames)
+
         videos = []
         for file in filenames:
             ext = os.path.splitext(file)[1].lower()
             if ext in cfg.scanner.filename_extensions:
-                videos.append(file)
                 fullpath = os.path.join(dirpath, file)
                 # 忽略小于指定大小的文件
-                filesize = os.path.getsize(fullpath)
+                if visit is None:
+                    filesize = os.path.getsize(fullpath)
+                else:
+                    try:
+                        entry = os.lstat(fullpath)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                    if not stat.S_ISREG(entry.st_mode):
+                        continue
+                    filesize = entry.st_size
+                videos.append(file)
                 if filesize < cfg.scanner.minimum_size:
                     small_videos.append(fullpath)
                     continue
@@ -221,9 +236,9 @@ class Scanner:
     def __init__(self, cfg):
         self.cfg = cfg
 
-    def scan(self, root: str) -> ScanResult:
+    def scan(self, root: str, *, visit=None) -> ScanResult:
         result = ScanResult()
-        result.movies = _scan_movies(os.path.abspath(root), self.cfg, result)
+        result.movies = _scan_movies(os.path.abspath(root), self.cfg, result, visit=visit)
         return result
 
 
