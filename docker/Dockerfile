@@ -45,7 +45,7 @@ COPY --from=builder /app/.venv /app/.venv
 # 可编辑安装通过 .pth 指向源目录，必须保留 javsp 源码
 COPY --from=builder /app/javsp /app/javsp
 # resource_path() 在可编辑安装下解析到 /app/
-# config_default.yml 放在 VOLUME 外作为种子，entrypoint 首次运行时拷贝为 config.yml
+# 默认配置保留在卷外，用户确认后只将覆盖项写入配置卷。
 COPY --from=builder /app/config_default.yml /app/config_default.yml
 COPY --from=builder /app/image /app/image
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -57,4 +57,6 @@ ENV PATH="/app/.venv/bin:/opt/llama:${PATH}" \
 # 声明媒体和配置持久化目录
 VOLUME ["/media", "/app/config", "/app/models"]
 
+# 管理页面的默认容器端口。变更 web.port 时同步修改映射。
+EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

@@ -251,7 +251,8 @@ wheel 保留运行时资源，保留 `image/` 和默认配置的资源查找路�
 
 ## 内部接口迁移
 
-Docker 挂载和批处理退出规则保持既有含义；配置迁移见上文。内部 Python 接口采用显式配置与结构化结果。
+Docker 挂载保持既有含义。默认入口由管理面板控制退出时间，镜像名后加 `cli` 直接运行命令行入口。
+配置迁移见上文。内部 Python 接口采用显式配置与结构化结果。
 
 | 原调用 | 新调用 |
 | --- | --- |
@@ -307,7 +308,7 @@ Docker 挂载和批处理退出规则保持既有含义；配置迁移见上文�
 
 ### 面板进程与接口
 
-`python -m javsp.panel` 在 Linux 下持有 `config/.javsp-panel-owner.lock`，绑定成功后才启动整理。
+Docker 直接执行 `python -m javsp.panel`，不预先复制默认配置。Linux 下持有 `config/.javsp-panel-owner.lock`，绑定成功后才启动整理。
 `Supervisor` 在 ASGI 事件循环上管理一个整理会话，回收子进程后才允许再次启动。管理入口的批处理与常驻服务
 共用 `.javsp-service.lock`。普通批次结束后按单调时钟倒计时，页面轮询不会延长退出时间。
 

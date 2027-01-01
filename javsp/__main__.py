@@ -1,4 +1,4 @@
-"""JavSP 容器入口：配置初始化和运行模式选择。"""
+"""JavSP 命令行入口，负责配置初始化和运行模式选择。"""
 
 import logging
 import signal
