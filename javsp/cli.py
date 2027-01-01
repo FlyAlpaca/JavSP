@@ -109,18 +109,23 @@ def print_summary(stats):
 
 
 class ProgressDisplay:
-    def __init__(self):
+    def __init__(self, control=None):
+        self.control = control
         self.outer = None
         self.inner = None
         self.active = {}
         self.terminal = bool(sys.stderr and sys.stderr.isatty())
 
     def review(self, movies, root):
+        if self.control:
+            self.control.send("start", total=len(movies))
         if not movies:
             logger.info("未找到待处理影片，将检查历史残留")
         self.outer = tqdm(total=len(movies), desc="整理影片", ascii=True, leave=False, disable=not self.terminal)
 
     def on_event(self, event):
+        if self.control:
+            self.control.on_event(event)
         if event.task_id:
             if event.stage == Stage.DONE:
                 self.active.pop(event.task_id, None)
@@ -153,6 +158,8 @@ class ProgressDisplay:
             self.outer.set_postfix_str(detail)
 
     def on_result(self, job):
+        if self.control:
+            self.control.on_result(job)
         task_id = getattr(job, "task_id", "")
         if task_id:
             self.active.pop(task_id, None)

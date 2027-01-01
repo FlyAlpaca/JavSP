@@ -69,3 +69,20 @@ def test_nonterminal_progress_keeps_start_and_debug_stages(debug, task_id, caplo
     assert ("提交产物" in caplog.text) == debug
     assert ("整理完成" in caplog.text) == debug
     assert not display.active
+
+
+def test_live_level_changes_without_reinstalling_handlers():
+    script = """
+from types import SimpleNamespace
+import logging
+from javsp.logging_config import configure_logging
+flag = SimpleNamespace(value=False)
+configure_logging(live=flag)
+logging.debug("hidden")
+flag.value = True
+logging.debug("visible")
+flag.value = False
+logging.debug("hidden")
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+    assert "hidden" not in result.stdout and result.stdout.count("visible") == 1

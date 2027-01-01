@@ -100,6 +100,7 @@ class BatchResult:
     scan: ScanResult | None = None
     error: JobError | None = None
     warnings: list[str] = field(default_factory=list)
+    paused: bool = False
 
     @property
     def exit_code(self) -> int:

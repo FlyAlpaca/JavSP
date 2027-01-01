@@ -54,7 +54,7 @@ class ConcurrentBatch:
         resources = BatchResources(self.runner.cfg)
         pool = ThreadPoolExecutor(max_workers=self.runner.cfg.concurrency.movies, thread_name_prefix="movie")
         translator = _Translator(self.runner.translator, resources)
-        active, completed, targets = {}, {}, set()
+        active, completed, targets = {}, {}, set(self.runner.reserved)
         submitted = 0
 
         def prepare(runner, movie):
@@ -74,6 +74,10 @@ class ConcurrentBatch:
             for index in range(len(movies)):
                 while submitted < len(movies) and len(active) < self.runner.cfg.concurrency.movies:
                     resources.check()
+                    # 暂停只阻止新派发。已派发影片仍按输入顺序提交或回滚。
+                    if self.runner.pause_requested and self.runner.pause_requested():
+                        batch.paused = True
+                        break
                     runner = JobRunner(
                         self.runner.cfg, self.events.put, translator=translator,
                         runtime=self.runner.runtime, root=self.runner.root,
@@ -83,6 +87,8 @@ class ConcurrentBatch:
                     runner.executor.before_commit = self.runner.executor.before_commit
                     active[submitted] = (runner, pool.submit(prepare, runner, movies[submitted]))
                     submitted += 1
+                if not active:
+                    break
                 runner, future = active[index]
                 while not future.done():
                     self._events()

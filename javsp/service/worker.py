@@ -9,10 +9,12 @@ from pathlib import Path
 
 from javsp.cli import ProgressDisplay, print_summary, summarize_batch
 from javsp.concurrency import BatchCancelled
+from javsp.config import Cfg
 from javsp.datatype import setup_filemove_log
 from javsp.logging_config import configure_logging
 from javsp.publish.transaction import _stamp
 from javsp.service.queue import SourceChanged
+from javsp.workflow.control import record_unsafe
 from javsp.workflow.models import Stage
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,7 @@ class LazyTranslator:
         return self.model.translate(text, field)
 
 
-def run_selected(runtime, candidates, pause_path):
+def run_selected(runtime, candidates, pause_path, control=None):
     from javsp.workflow.pipeline import Pipeline
 
     cfg, root = runtime.cfg, runtime.root
@@ -76,12 +78,13 @@ def run_selected(runtime, candidates, pause_path):
 
     movies = [candidate.movie for candidate in selected.values()]
     keys = {id(candidate.movie): key for key, candidate in selected.items()}
-    with ProgressDisplay() as progress:
-        batch = Pipeline(cfg, progress.on_event, runtime=runtime).run_selected(
+    with ProgressDisplay(control) as progress:
+        pause = control.paused if control else None
+        batch = Pipeline(cfg, progress.on_event, runtime=runtime, pause_requested=pause).run_selected(
             root, movies, progress.review, progress.on_result, before_commit=verify
         )
     if any(job.error and not job.error.recovered for job in batch.jobs) or (batch.error and not batch.error.recovered):
-        pause_path.touch()
+        record_unsafe(pause_path, control)
         logger.error("恢复不完整，暂停常驻整理。请核对恢复材料，处理后移除 %s", pause_path)
     print_summary(summarize_batch(batch, cfg.summarizer.filemove_log)[1])
     emptied = set()
@@ -102,7 +105,7 @@ def run_selected(runtime, candidates, pause_path):
         else:
             status = "failed"
         results.append((key, status, targets))
-    if not batch.aborted and not batch.pending:
+    if not batch.aborted and not batch.pending and not (control and control.paused()):
         for parent in emptied:
             try:
                 stamp = _stamp(parent)
@@ -113,7 +116,7 @@ def run_selected(runtime, candidates, pause_path):
     return results, batch.aborted
 
 
-def work(cfg, connection, parent, pause_path):
+def work(cfg, connection, parent, pause_path, control=None):
     parent.close()  # fork 继承的对端必须关闭，否则父进程失联时收不到 EOF。
     signal.set_wakeup_fd(-1)
     stopping = False
@@ -129,7 +132,11 @@ def work(cfg, connection, parent, pause_path):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, stop)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
-    configure_logging(cfg.other.debug)
+    if control:
+        # 进度和结果经调度进程顺序转发，避免并发写同一管道。
+        control.connection.close()
+        control.connection = connection
+    configure_logging(cfg.other.debug, live=control.debug if control else None)
     from javsp.startup import StartupError, prepare_startup
 
     with connection, ExitStack() as stack:
@@ -143,17 +150,28 @@ def work(cfg, connection, parent, pause_path):
                 return
             if candidates is None:
                 return
+            if isinstance(candidates, Cfg):
+                # 只在两批之间切换配置。需重新准备数据源、模型和日志的修改由调度器回收进程。
+                cfg = candidates
+                translator.cfg = cfg
+                if runtime:
+                    runtime.cfg = cfg
+                if translator.model:
+                    translator.model.cfg = cfg.translator
+                continue
             if runtime is None or time.monotonic() >= refresh:
                 try:
                     runtime = prepare_startup(cfg)
                 except StartupError as error:
                     logger.error("常驻整理资源准备失败: %s", error)
+                    if control:
+                        control.send("error", message="数据源准备失败，请检查数据库、网络及容器日志")
                     connection.send(([], True))
                     return
                 runtime.translator = translator
                 setup_filemove_log(cfg, log_dir=runtime.root)
                 refresh = time.monotonic() + 86400
-            results, aborted = run_selected(runtime, candidates, pause_path)
+            results, aborted = run_selected(runtime, candidates, pause_path, control)
             # 发送帧期间只标记退出，避免信号截断消息并丢失已提交的结果。
             can_cancel = False
             connection.send((results, aborted))

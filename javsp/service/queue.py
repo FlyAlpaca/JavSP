@@ -77,10 +77,8 @@ class Candidate:
 
 class Queue:
     def __init__(self, cfg, root, state_path):
-        self.cfg, self.root, self.state_path = cfg, root, state_path
-        self.output = output_prefix(root, cfg.summarizer.path.output_folder_pattern) if cfg.summarizer.move_files else None
-        if self.output and root.is_relative_to(self.output):
-            self.output = None  # 固定前缀包含输入目录时，逐个记录实际生成的影片。
+        self.root, self.state_path = root, state_path
+        self.configure(cfg)
         self.pending = {}
         self.records = {}
         self.targets = {}
@@ -88,6 +86,12 @@ class Queue:
             state = json.loads(state_path.read_text(encoding="utf-8"))
             self.records = state["records"]
             self.targets = state["targets"]
+
+    def configure(self, cfg):
+        self.cfg = cfg
+        self.output = output_prefix(self.root, cfg.summarizer.path.output_folder_pattern) if cfg.summarizer.move_files else None
+        if self.output and self.root.is_relative_to(self.output):
+            self.output = None  # 固定前缀包含输入目录时，逐个记录实际生成的影片。
 
     def save(self):
         temporary = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.state_path.parent,

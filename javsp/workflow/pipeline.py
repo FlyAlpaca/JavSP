@@ -34,7 +34,9 @@ class PreparedJob:
 
 class JobRunner:
     def __init__(self, cfg, on_event=None, *, translator=None, crawler=None, merger=None, planner=None,
-                 executor=None, runtime=None, root=None, resources=None, task_id=""):
+                 executor=None, runtime=None, root=None, resources=None, task_id="", pause_requested=None, reserved=()):
+        self.pause_requested = pause_requested
+        self.reserved = reserved
         self.cfg, self.on_event = cfg, on_event
         self.runtime = runtime
         self.root = root
@@ -199,8 +201,12 @@ class JobRunner:
     def _run_serial(self, movies, on_result):
         movies = list(movies)
         batch = BatchResult(len(movies))
-        targets = set()
+        targets = set(self.reserved)
         for index, movie in enumerate(movies):
+            if self.pause_requested and self.pause_requested():
+                batch.paused = True
+                batch.pending = movies[index:]
+                break
             # 外部注入的组件可能只实现 execute，保留其单片调用约定。
             job = self.run(movie) if self._custom_components else self.prepare(movie)
             if isinstance(job, PreparedJob):
@@ -223,7 +229,8 @@ class JobRunner:
 
 
 class Pipeline:
-    def __init__(self, cfg, on_event=None, translator=None, *, runtime=None):
+    def __init__(self, cfg, on_event=None, translator=None, *, runtime=None, pause_requested=None):
+        self.pause_requested = pause_requested
         self.cfg, self.on_event = cfg, on_event
         self.runtime = runtime
         self.translator = translator if translator is not None else (runtime.translator if runtime else None)
@@ -243,16 +250,21 @@ class Pipeline:
         cleanup = SourceCleanup(root, self.cfg, scan, protected_paths=resources)
         batch = self.run_selected(root, scan.movies, review, on_result)
         batch.scan = scan
-        cleanup.run(batch)
+        # 也要覆盖空扫描和最后一部影片提交期间收到的暂停。
+        if not batch.aborted and self.pause_requested and self.pause_requested():
+            batch.paused = True
+        if not batch.paused:
+            cleanup.run(batch)
         return batch
 
-    def run_selected(self, root, movies, review=None, on_result=None, *, before_commit=None) -> BatchResult:
+    def run_selected(self, root, movies, review=None, on_result=None, *, before_commit=None, reserved=()) -> BatchResult:
         """复用单片及批次执行器，仅处理已选影片，不清理扫描目录中的其他文件。"""
         if review:
             review(movies, root)
         runner = JobRunner(
             self.cfg, self.on_event, translator=self.translator, runtime=self.runtime, root=root,
             executor=OutputExecutor(self.cfg, cleanup_empty_dirs=False),
+            pause_requested=self.pause_requested, reserved=reserved,
         )
         runner.executor.before_commit = before_commit
         return runner.run_batch(movies, on_result)

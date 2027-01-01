@@ -28,11 +28,14 @@ class Watcher:
         self.fd = self.lib.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "初始化 inotify 失败")
-        self.extensions = {*cfg.scanner.filename_extensions, *SUB_EXTENSIONS, ".nfo"}
-        self.periodic = bool(cfg.service.scan_interval)
         self.limited = False
         self.watches = set()
         self.current = set()
+        self.configure(cfg)
+
+    def configure(self, cfg):
+        self.extensions = {*cfg.scanner.filename_extensions, *SUB_EXTENSIONS, ".nfo"}
+        self.periodic = bool(cfg.service.scan_interval)
 
     def fileno(self):
         return self.fd
