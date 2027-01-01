@@ -154,12 +154,14 @@ function form() {
   for (const key of dirty()) if (!reset.has(key)) changes[key]=draft[key];
   return {revision:data.revision,changes,reset:[...reset],repair:Boolean(data.error)};
 }
-function timing() {
+function timing(cfg=draft) {
   const labels={...data.timing};
-  if (status.current[MODE] !== "service") {
-    for (const k in labels) {
-      if (k!=="web.port" && !(status.running && k==="other.debug")) labels[k]="下次运行";
-    }
+  const service=status.running && status.current[MODE]==="service";
+  const restart=service && [MODE,ROOT].some(k=>cfg[k]!==status.current[k]);
+  for (const k in labels) {
+    if (k==="web.port" || (status.running && k==="other.debug")) continue;
+    if (!service) labels[k]="下次运行";
+    else if (restart && k!=="service.scan_interval") labels[k]="重启整理服务";
   }
   return labels;
 }
@@ -208,7 +210,7 @@ function dashboard() {
     ${s.seconds!==null?`<div class="note ${s.seconds<60?"danger":""}">${icon("clock")}<span>Web 将在 <b>${duration(s.seconds)}</b> 后关闭</span>
         ${button("延长 10 分钟","extend","text")}</div>`:""}
     ${s.warnings?`<p class="note danger">本批有 ${s.warnings} 条清理提醒，请查看容器日志。</p>`:""}
-    ${s.pending.length?panel("待生效设置",diffRows(s.pending,data.labels,s.current,data.values,timing())):""}
+    ${s.pending.length?panel("待生效设置",diffRows(s.pending,data.labels,s.current,s.desired,timing(s.desired))):""}
     <div class="columns">
       ${panel("当前任务",tasks?`<ul>${tasks}</ul>`:`<div class="empty">${icon("folder")}<p>暂无在途任务</p></div>`)}
       ${panel(s.running?"运行配置":data.first||data.error?"待确认配置":"已保存配置",`<ul>${[[ROOT,"扫描目录"],[MOVE,"整理方式"],[MODEL,"翻译模型"],["concurrency.movies","影片并发"]].map(
@@ -303,10 +305,15 @@ function bar() {
   const label=data.error?"备份并重建":data.first?"保存初始配置":"保存配置";
   savebar.innerHTML=`<div class="wrap"><strong>${invalid.size?"请检查输入":count?"已修改 "+count+" 项":"未保存"}</strong>
     ${count?button("撤销","undo","text"):""}${button(label,"save")}</div>`;
+  const labels=timing();
   for (const el of document.querySelectorAll("[data-field]")) {
-    const changed=changes.includes(el.dataset.field) || (el.dataset.field===MOVE && changes.includes(LINK));
+    const key=el.dataset.field;
+    const changed=changes.includes(key) || (key===MOVE && changes.includes(LINK));
+    el.querySelector(".when").textContent=labels[key];
+    const pending=el.querySelector(".pending");
+    if (pending) pending.hidden=!(status.pending.includes(key) || (key===MOVE && status.pending.includes(LINK)));
     el.classList.toggle("changed",changed);
-    el.classList.toggle("invalid",invalid.has(el.dataset.field));
+    el.classList.toggle("invalid",invalid.has(key));
     const meta=el.querySelector(".field-meta");
     meta.hidden=!(changed || meta.hasAttribute("data-custom"));
   }
@@ -346,7 +353,7 @@ async function confirmSave() {
   const {values}=await api("preview",payload);
   if (!data || dialog.open || invalid.size || !same(payload,form())) return toast("设置已变化，请重新确认");
   const changes=dirty();
-  const details=diffRows(changes,data.labels,data.values,values,timing());
+  const details=diffRows(changes,data.labels,data.values,values,timing(values));
   const note=data.error?"此次会备份并替换损坏的配置文件，请确认已检查所有设置。":
     data.first?"首次保存后，本次容器会等待你点击运行。下次启动会自动运行。":
     "保存后，当前批次继续使用原整理规则。";
@@ -466,7 +473,7 @@ document.addEventListener("click",async event=>{
       const {values}=await api("preview",payload);
       const changes=Object.keys(values).filter(k=>!same(values[k],data.values[k]) || k===PROXY && values[k]);
       modal("恢复保存前的配置",`<p>将备份当前文件，恢复后不会自动启动新批次。已隐藏的代理信息也会一起恢复。</p>
-        ${diffRows(changes,data.labels,data.values,values,timing())}`,"确认恢复",async()=>{
+        ${diffRows(changes,data.labels,data.values,values,timing(values))}`,"确认恢复",async()=>{
         const result=await api("save",payload);
         adopt(result.settings);
         status=result.status;
@@ -512,7 +519,9 @@ async function refresh() {
     const fresh=await api("status");
     if (!data || dialog.open) return;
     const changed=!same(fresh,status);
+    const timingChanged=fresh.running!==status.running || !same(fresh.pending,status.pending) || !same(fresh.current,status.current);
     status=fresh;
+    if (page==="settings" && timingChanged) bar();
     if (changed && page==="status") {
       const focus=app.contains(document.activeElement) ? document.activeElement.dataset.cmd : null;
       app.innerHTML=dashboard();

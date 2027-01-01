@@ -7,6 +7,7 @@ from collections import deque
 from pathlib import Path
 
 from javsp.config import validate_config_data
+from javsp.panel.config_store import Conflict, revision
 from javsp.panel.preview import SettingsError, check_directories, check_paths, check_settings
 from javsp.panel.runner import SAFETY_MARKER, session
 from javsp.panel.settings import RESCAN, RESTART, changed, values
@@ -71,7 +72,7 @@ class Supervisor:
             raise SettingsError("当前状态不能启动新的整理任务")
         check_directories(cfg)
         check_settings(cfg)
-        check_paths(self.initial, cfg)
+        self.guard(cfg)
         if resume and self.remaining and (changed(self.current, cfg) & (RESTART | RESCAN)):
             raise SettingsError("扫描或整理范围已变化，请确认重新扫描")
         previous = self.remaining if resume else None
@@ -101,7 +102,7 @@ class Supervisor:
             raise SettingsError("整理进程已结束，请刷新运行状态") from error
 
     def guard(self, cfg):
-        check_paths(self.initial, cfg)
+        check_paths(self.initial, cfg, running=self.current if self.process else None)
         if self.saved and self.saved != self.initial:
             check_paths(self.saved, cfg)
 
@@ -120,7 +121,7 @@ class Supervisor:
                     update={"scan_interval": cfg.service.scan_interval})})
             self._send(cfg)
 
-    def action(self, command):
+    def action(self, command, token=None):
         self.tick()
         if self.stopping or self.unsafe():
             raise SettingsError("当前禁止整理，请检查运行状态")
@@ -139,6 +140,8 @@ class Supervisor:
         if command not in {"start", "continue", "restart"}:
             raise SettingsError("不支持的运行操作")
         raw = self.store.read_file()
+        if token != revision(raw):
+            raise Conflict("配置已修改，请重新加载后确认运行")
         if raw is None:
             raise SettingsError("请先保存配置")
         cfg = self.store.config(raw)
@@ -149,6 +152,7 @@ class Supervisor:
             check_settings(cfg)
             self.guard(cfg)
             self._send(None)
+            self.restart_revision = token
             self.intent = "restarting"
         else:
             if command == "continue" and self.state != "paused":
@@ -228,7 +232,7 @@ class Supervisor:
             return
         if intent == "restarting" and not code:
             try:
-                self.action("start")
+                self.action("start", self.restart_revision)
             except (SettingsError, OSError) as error:
                 self.fault(error)
             return
@@ -256,6 +260,7 @@ class Supervisor:
             "total": self.total, "success": self.success, "failed": self.failed,
             "active": list(self.active.values()), "failures": list(self.failures), "warnings": self.warnings,
             "seconds": remaining, "pending": sorted(pending), "current": current,
+            "desired": values(self.saved) if pending else {},
             "running": self.process is not None, "resume": bool(self.remaining),
             "rescan": bool(self.remaining and pending & (RESCAN | RESTART)),
         }

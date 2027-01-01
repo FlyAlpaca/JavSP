@@ -143,7 +143,7 @@ export function field(k, data, cfg, dirty, status) {
   return `<div class="field ${wide?"wide":""} ${inactive?"inactive":""} ${changed?"changed":""}" data-field="${k}">
     <div class="caption"><strong>${esc(label)}</strong>
       <span class="when">${esc(data.timing[k])}</span>
-      ${lock?`<small>${icon("lock")}${esc(lock)}覆盖</small>`:pending?'<small class="pending">待生效</small>':""}
+      ${lock?`<small>${icon("lock")}${esc(lock)}覆盖</small>`:`<small class="pending" ${pending?"":"hidden"}>待生效</small>`}
       ${note?`<p class="${isMethod && method(cfg)==="move" && cfg[MODE]==="batch"?"warning":""}">${esc(note)}</p>`:""}
     </div>
     <div class="field-input">${controls}</div>

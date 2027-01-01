@@ -14,7 +14,7 @@ from starlette.routing import Route
 from javsp.__version__ import __version__
 from javsp.cache_lock import CacheLockError
 from javsp.panel.auth import COOKIE, LIFETIME, Auth
-from javsp.panel.config_store import Conflict, revision
+from javsp.panel.config_store import Conflict
 from javsp.panel.preview import SettingsError
 from javsp.panel.settings import schema, values
 
@@ -149,9 +149,7 @@ def create_app(manager):
                 command = data.get("command")
                 if not isinstance(command, str):
                     raise SettingsError("缺少运行操作")
-                if command != "pause" and data.get("revision") != revision(store.read_file()):
-                    raise Conflict("配置已修改，请重新加载后确认运行")
-                manager.action(command)
+                manager.action(command, data.get("revision"))
                 return response(manager.status())
             return response({"error": "接口不存在"}, 404)
 

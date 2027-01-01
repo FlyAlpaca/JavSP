@@ -183,7 +183,11 @@ class ConfigStore:
             result["custom"] = [k for k in LABELS if read(data, k, _MISSING) is not _MISSING]
         except SettingsError as error:
             result.update(error=str(error), field=error.key)
-            cfg = validate_config_data({})
+            # 重建时仍会应用部署覆盖，页面必须显示实际锁定的扫描目录等值。
+            try:
+                cfg = _validated({}, self.path, self.overrides)
+            except SettingsError:
+                cfg = validate_config_data({})
         result["values"] = values(cfg)
         result["models"] = {}
         for key, spec in MODELS.items():

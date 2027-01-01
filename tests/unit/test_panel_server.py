@@ -108,11 +108,14 @@ def test_first_run_preview_save_conflict_restore_never_runs(client):
     assert first.ok and first.json()["status"]["state"] == "ready"
     assert "private" not in first.text
     assert client("save", form).status_code == 409
+    assert client("action", {"command": "start", "revision": "new"}).status_code == 409
+    assert client("action", {"command": "start"}).status_code == 409
     rev = first.json()["settings"]["revision"]
     assert client("save", {"revision": rev, "changes": {"web.paused": True}}).status_code == 422
     assert client("save", {"revision": rev, "changes": {"web.port": 18080}}).json()["field"] == "web.port"
     answer = client("save", {"revision": rev, "changes": {"web.port": 8089}})
     assert answer.json()["status"]["pending"] == ["web.port"]
+    assert answer.json()["status"]["desired"]["web.port"] == 8089 and "private" not in answer.text
     history = client("history")
     assert "private" not in history.text
     item = history.json()["items"][0]
@@ -270,3 +273,79 @@ def test_root_publishes_pairing_and_config_for_mount_owner(manager, monkeypatch)
     manager.store.save("new", {}, [])
     assert auth.pairing.is_file() and manager.store.path.is_file()
     assert ownership == [(0o600, original.st_uid, original.st_gid)] * 2
+
+
+def test_repair_displays_deployment_overrides_and_can_fix_malformed_template(manager):
+    path = Path("config/config.yml")
+    path.parent.mkdir()
+    path.write_text("invalid: [")
+    page = manager.store.describe()
+    assert page["error"] and page["locks"]["scanner.input_directory"] == "环境变量"
+    assert page["values"]["scanner.input_directory"] == str(Path.cwd() / "media")
+    path.write_text('summarizer: {path: {output_folder_pattern: "old/{num"}}')
+    manager.boot()
+    assert manager.state == "error"
+    token = manager.store.describe()["revision"]
+    key = "summarizer.path.output_folder_pattern"
+    fixed = manager.store.save(token, {key: "fixed/{num}"}, [], guard=manager.guard)
+    manager.apply(fixed)
+    assert manager.state == "ready" and manager.store.history()[0]["values"][key] == "old/{num"
+
+
+def test_running_output_is_protected_even_before_first_commit(manager):
+    key = "summarizer.path.output_folder_pattern"
+    ignored = "scanner.ignored_folder_name_pattern"
+    manager.initial = manager.store.config(None)
+    manager.current = manager.store.config(b"summarizer: {path: {output_folder_pattern: 'running/{num}'}}")
+    manager.saved = manager.store.config(b"summarizer: {path: {output_folder_pattern: 'saved/{num}'}}")
+    manager.process = object()
+    root = manager.current.scanner.input_directory
+    assert not (root / "running").exists()
+    changes = {key: "new/{num}"}
+    with pytest.raises(SettingsError, match="原输出目录仍在扫描范围内"):
+        manager.store.save("new", changes, [], guard=manager.guard)
+    assert manager.store.read_file() is None
+    manager.store.save("new", {**changes, ignored: ["^running$"]}, [], guard=manager.guard)
+
+
+def test_output_path_safety_even_on_first_run_and_when_changing_root(manager, monkeypatch):
+    media = Path.cwd() / "media"
+    inside = media / "output" / "actor"
+    inside.mkdir(parents=True)
+    path = Path("config/config.yml")
+    path.parent.mkdir()
+    path.write_text(f"scanner: {{input_directory: {media}}}\n"
+                    "summarizer: {path: {output_folder_pattern: 'output/{num}'}}")
+    monkeypatch.delenv("JAVSP_SCANNER__INPUT_DIRECTORY")
+    store = ConfigStore([])
+    manager.initial = store.config(store.read_file())
+    token = store.describe()["revision"]
+    for changes in (
+        {"summarizer.path.output_folder_pattern": "/{year}/{num}"},
+        {"scanner.input_directory": str(inside)},
+    ):
+        with pytest.raises(SettingsError):
+            store.save(token, changes, [], guard=manager.guard)
+    assert store.describe()["revision"] == token
+    for directory in ("models", "config"):
+        path.write_text(f"scanner: {{input_directory: {media}}}\n"
+                        f"summarizer: {{path: {{output_folder_pattern: '{Path.cwd() / directory}/{{num}}'}}}}")
+        manager.initial = store.config(store.read_file())
+        with pytest.raises(SettingsError, match="输出目录"):
+            manager.guard(manager.initial)
+
+
+def test_restart_requires_unchanged_confirmed_configuration(manager):
+    path = Path("config/config.yml")
+    path.parent.mkdir()
+    path.write_text("service: {mode: service}")
+    manager.initial = manager.current = manager.saved = manager.store.config(path.read_bytes())
+    manager.connection = SimpleNamespace(closed=False, poll=lambda: False, send=lambda message: None, close=lambda: None)
+    manager.process = SimpleNamespace(is_alive=lambda: True, exitcode=0, close=lambda: None, join=lambda: None)
+    manager.action("restart", manager.store.describe()["revision"])
+    assert manager.intent == "restarting"
+    path.write_text("service: {mode: batch}")
+    manager.finished = 0
+    manager.process.is_alive = lambda: False
+    manager.tick()
+    assert manager.process is None and manager.state == "error" and "配置已修改" in manager.error
