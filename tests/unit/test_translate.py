@@ -123,7 +123,8 @@ def model_server(small_model, monkeypatch):
                 start, end = map(int, match.groups())
                 if state.bad_range and requested != "bytes=0-0":
                     self.send_response(206)
-                    self.send_header("Content-Range", f"bytes 0-{end}/{len(data)}")
+                    # 首片从 0 开始，固定返回 0 会误报为合法范围，空响应先结束时其他线程可能还未发出请求。
+                    self.send_header("Content-Range", f"bytes {start + 1}-{end}/{len(data)}")
                     self.end_headers()
                     return
                 chunk = data[start : end + 1]
